@@ -19,7 +19,7 @@ profils adaptés à cette machine, des garde-fous mémoire, et il documente ce q
 
 | Fichier | Rôle |
 |---|---|
-| `PLAY_FRAMEGEN.exe` | Lanceur un-clic **en exécutable** (353 Ko, aucune dépendance), menu en français : 6 modes, `check`, `warm` |
+| `PLAY_FRAMEGEN.exe` | Lanceur un-clic **en exécutable** (353 Ko, aucune dépendance), menu en français : 6 modes, `lowres`, `check`, `warm` |
 | `scripts/play-gta6-framegen.ps1` | Détection CPU / RAM / VRAM / pilote, profils, tuning mémoire, contrôles avant lancement |
 | `launcher/play-framegen-launcher.rs` | Source du lanceur `.exe`, compilé par `scripts/build-launcher.ps1` |
 | `PLAY_FRAMEGEN.cmd` | Le même lanceur en script batch, gardé en secours |
@@ -172,20 +172,46 @@ Avec la scène en 1113x626, la panne revient sous sa première forme, la faute d
 Streamline (`presentCommon() was not observed`) et avec 6 742 Mo réellement occupés sur un budget de
 6 908 Mo. C'est la même exhaustion de VRAM, vue par le pilote au lieu de D3D12.
 
-Par conséquent le lanceur **règle lui-même la taille de la scène sur 960x540** (`DLSS Performance`)
-avant de démarrer : l'image reste en 1920x1080, seule la scène baisse, ce qui rend environ 690 Mo de
-cibles de rendu. Comme la carte n'est occupée qu'à 33 % et que le CPU limite, cela ne coûte presque
-rien en images par seconde. Pour garder ton propre réglage du menu F1 :
+Le levier est donc la taille de la scène, exposée en **option du lanceur** : le menu F1 n'est jamais
+réécrit.
 
 ```
-set VICTORY_KEEP_PICTURE=1
-PLAY_FRAMEGEN.exe
+PLAY_FRAMEGEN.exe lowres     mode 2 avec la scene en 960x540, pour ce lancement
+PLAY_FRAMEGEN.exe            le mode choisi, avec le reglage du menu F1
 ```
 
-Si même en 960x540 la carte reste pleine, les deux leviers suivants sont
-`VICTORY_CARD_BUFFERS_MB=768` (les copies de tampons du jeu restent alors en mémoire du PC, ~400 Mo
-de VRAM rendus, un peu plus de trafic PCIe) puis un pilote plus ancien (DDU + réinstallation), la
-faute `nvwgf2umx+0x332113` étant la même qu'au tout premier plantage.
+`lowres` ne passe que `VICTORY_DLSS_MODE=performance` : l'image reste en 1920x1080, la scène descend à
+960x540, ce qui rend environ 690 Mo de cibles de rendu. La carte n'étant occupée qu'à 33 % et le CPU
+limitant, cela ne coûte presque rien en images par seconde.
+
+Si même en 960x540 la carte reste pleine : `VICTORY_CARD_BUFFERS_MB=768` (les copies de tampons du jeu
+restent en mémoire du PC, ~400 Mo de VRAM rendus, un peu plus de trafic PCIe), puis un autre pilote —
+la faute `nvwgf2umx+0x332113` est la même qu'au tout premier plantage, voir « Changer de pilote
+(DDU) » ci-dessous.
+
+## Changer de pilote (DDU)
+
+La faute `nvwgf2umx.dll+0x332113` revient à l'identique depuis le premier plantage : elle est dans le
+pilote, pas dans le jeu. Pour l'écarter, il faut une **installation propre** d'une autre version.
+
+1. Note la version actuelle : `PLAY_FRAMEGEN.exe check` affiche `(pilote 610.74)`. Garde le
+   programme d'installation de cette version pour pouvoir y revenir.
+2. Télécharge **DDU** (*Display Driver Uninstaller*, Wagnardsoft) et la version du pilote à essayer
+   (une branche **Game Ready** plus ancienne, sur nvidia.fr/drivers). Enregistre les deux sur le
+   disque, pas dans un dossier temporaire.
+3. Débranche le réseau (câble ou Wi-Fi) : sinon Windows Update réinstalle un pilote au redémarrage,
+   ce qui annule le test.
+4. Redémarre en **mode sans échec** : Paramètres > Système > Récupération > Redémarrer maintenant >
+   Dépannage > Options avancées > Paramètres de démarrage > Redémarrer > touche **4**.
+5. Lance DDU : périphérique **GPU**, marque **NVIDIA**, puis **Clean and restart**.
+6. Au retour sous Windows, installe le pilote téléchargé (installation personnalisée, décoche
+   *GeForce Experience* si tu n'en veux pas), puis redémarre.
+7. Rebranche le réseau et vérifie : `PLAY_FRAMEGEN.exe check` doit afficher la nouvelle version, et
+   `HAGS` doit rester actif (Planification GPU accélérée par le matériel) pour la frame generation.
+8. Rejoue la course poursuite avec `PLAY_FRAMEGEN.exe lowres`. Si le pilote faut au même offset,
+   essaie une autre branche ; si le plantage disparaît, garde cette version.
+
+Les fichiers DLSS viennent du dépôt (`nvidia-sdk/`), pas du pilote : rien à retélécharger.
 
 ## Licence et crédits
 

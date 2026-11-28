@@ -21,7 +21,8 @@ param(
     [string]$GameDir = '',
     [switch]$Check,
     [switch]$NoBackup,
-    [switch]$Warm
+    [switch]$Warm,
+    [switch]$LowRes
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
@@ -135,14 +136,14 @@ if ($Check) {
             '94 (reglage de ce fork, pour 8 Go de VRAM)'
         }
         Write-Host ("textures:   file a {0} % du budget de la carte" -f $room)
-        $img = 'scene 540 au demarrage (960x540, DLSS Performance)'
-        if ($env:VICTORY_KEEP_PICTURE -eq '1') { $img = 'reglage du menu F1 garde (VICTORY_KEEP_PICTURE=1)' }
+        $pic = '720 (defaut du profil)'
         $savedFile = Join-Path $repo 'victory-settings.txt'
         if (Test-Path $savedFile) {
             $line = (@(Get-Content $savedFile | Where-Object { $_ -match '^VICTORY_MENU_S_RES=' }) | Select-Object -Last 1)
-            if ($line) { $img = $img + ' ; menu F1: ' + ($line -split '=')[1] }
+            if ($line) { $pic = ($line -split '=')[1] + ' (menu F1)' }
         }
-        Write-Host ("image:      {0}" -f $img)
+        if ($LowRes) { $pic = $pic + ' -> 540 pour ce lancement (option lowres, menu F1 inchange)' }
+        Write-Host ("image:      {0}" -f $pic)
     }
     if ($smallRam -and $pageFileMb -lt 32768) {
         Write-Host ("fichier d'echange: {0} Mo (49152 Mo conseilles : SET-PAGEFILE.cmd, une fois, puis redemarrage)" -f $pageFileMb)
@@ -218,24 +219,6 @@ if (-not (Test-Path (Join-Path $sl 'sl.interposer.dll'))) {
 if ($hagsOff) { Write-Host 'Hardware-accelerated GPU scheduling is off: frame generation will not work until it is on.' }
 
 # --- 6. Demarrage ----------------------------------------------------------------------------------
-# 8 Go de VRAM : la scene de la course poursuite ne tient pas en 1280x720. Le 2026-11-28 15:46, la
-# carte etait pleine (6742 Mo utilises pour un budget de 6908, dont 1556 Mo de cibles de rendu) et le
-# pilote a faut : unhandled exception 0xc0000005 at nvwgf2umx.dll+0x332113, apres un premier refus
-# d'allocation D3D12 (0x8007000E) a 15:36. L'image reste en 1920x1080, mais la scene descend a
-# 960x540 (DLSS Performance) : 690 Mo de cibles de rendu en moins, pour presque aucune image perdue
-# puisque le CPU est le facteur limitant (carte occupee a 33 %). VICTORY_KEEP_PICTURE=1 garde le
-# reglage du menu F1 (F1 > SERIES S PICTURE).
-$settings = Join-Path $repo 'victory-settings.txt'
-if ($smallVram -and $env:VICTORY_KEEP_PICTURE -ne '1') {
-    $lines = @()
-    if (Test-Path $settings) { $lines = @(Get-Content $settings | Where-Object { $_ -notmatch '^\s*VICTORY_MENU_S_RES\s*=' }) }
-    if (-not $lines -or -not $lines.Count) {
-        $lines = @('# Saved by the F1 menu; applied over the play settings at every start (an empty value: unset).')
-    }
-    $lines += 'VICTORY_MENU_S_RES=540'
-    Set-Content -LiteralPath $settings -Value $lines -Encoding UTF8
-    Write-Host 'Image: scene 960x540 (DLSS Performance) pour tenir dans 8 Go de VRAM. VICTORY_KEEP_PICTURE=1 = garder le menu F1.'
-}
 if (-not (Test-Path $victory)) { Write-Host 'First start: building the layer, a few minutes ...' }
 Write-Host "Starting GTA VI: $what"
 Write-Host 'In the game: F1 settings menu, F3 stats panel. Keep this window open while playing.'
@@ -271,6 +254,16 @@ if ($smallRam) { $more.VICTORY_PIPELINE_WORKERS = '2' }
 if ($smallVram -and -not $env:VICTORY_TEXTURE_ROOM_PERCENT) { $more.VICTORY_TEXTURE_ROOM_PERCENT = '94' }
 if ($env:GTA6_NO_TUNE -eq '1') { $more = @{}; Write-Host 'GTA6_NO_TUNE=1: foxhound defaults (no pool or placed-order tuning).' }
 else { Write-Host ("Tuning for {0} logical CPUs, {1} GB RAM, {2} MB VRAM: {3}" -f $cpus, $ramGb, $vramMb, (($more.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' ')) }
+# Option lowres (PLAY_FRAMEGEN.exe lowres) : la scene en 960x540 pour ce lancement seulement. La taille
+# de la scene vient de VICTORY_DLSS_MODE (l'image reste en 1920x1080), donc le menu F1 n'est jamais
+# modifie. Mesure du 2026-11-28 15:46 : en 1280x720 la carte etait pleine (6742 Mo pour un budget de
+# 6908, 1556 Mo de cibles de rendu) et le pilote a faut a nvwgf2umx+0x332113 ; en 960x540 les cibles
+# de rendu prennent ~690 Mo de moins, pour presque aucune image perdue (carte occupee a 33 %, CPU
+# limitant).
+if ($LowRes) {
+    $more.VICTORY_DLSS_MODE = 'performance'
+    Write-Host 'Option lowres : scene 960x540 (DLSS Performance) pour ce lancement ; le menu F1 reste tel quel.'
+}
 $opts = @{ SeriesS = $chosen.SeriesS; Dlss = $chosen.Dlss; FrameGen = $chosen.FrameGen; Fps = $chosen.Fps }
 $opts.More = $more
 # -Warm : `victory preload` construit d'avance les pipelines du jeu (le plantage est arrive sur un

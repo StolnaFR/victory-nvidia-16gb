@@ -25,6 +25,12 @@ if /i "%~1"=="warm" (
   pause
   exit /b 0
 )
+if /i "%~1"=="lowres" (
+  echo Scene 960x540 pour ce lancement, menu F1 inchange.
+  %PSH% -NoProfile -ExecutionPolicy Bypass -File "%PS1%" -Mode 2 -LowRes
+  pause
+  exit /b 0
+)
 set "PICK=%~1"
 if not "%PICK%"=="" goto :run
 

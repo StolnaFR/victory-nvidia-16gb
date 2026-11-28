@@ -22,11 +22,14 @@ const MENU: &str = "\
   4. SANS PLAFOND      : Series S + DLSS Quality, sans frame gen
   5. Series X 1440p DLSS Performance + 2x  (trop lourd: 8 Go de VRAM)
   6. Series X 1440p DLSS Quality + 2x      (trop lourd: 32 Go conseilles)
+  L. RECOMMANDE SI CA PLANTE : mode 2, scene 960x540 (menu F1 inchange)
   C. Verifier ce PC et ce qui est pret (ne lance rien)
   W. Preconstruire les shaders et pipelines (une fois, long), puis mode 2
   Q. Quitter
 
   Lance d'abord le 1 pour verifier que le jeu charge, puis le 2.
+  La course poursuite remplit les 8 Go de VRAM : L baisse la scene (960x540)
+  pour ce lancement, sans toucher au reglage du menu F1.
   Anti-crash : fichier d'echange 48 Go (SET-PAGEFILE.cmd en administrateur)
   et 1,5 Go de RAM libre avant de jouer.
 ";
@@ -75,12 +78,13 @@ fn script_args(pick: &str) -> Option<Vec<String>> {
         "1" | "2" | "3" | "4" | "5" | "6" => Some(vec!["-Mode".into(), pick.into()]),
         "CHECK" => Some(vec!["-Check".into()]),
         "WARM" => Some(vec!["-Mode".into(), "2".into(), "-Warm".into()]),
+        "L" | "LOWRES" => Some(vec!["-Mode".into(), "2".into(), "-LowRes".into()]),
         _ => None,
     }
 }
 
 fn ask() -> Option<String> {
-    print!("{MENU}\nChoisis 1-6, C, W ou Q : ");
+    print!("{MENU}\nChoisis 1-6, C, W, L ou Q : ");
     let _ = io::stdout().flush();
     let mut line = String::new();
     if io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
@@ -113,7 +117,7 @@ fn main() -> ExitCode {
     };
 
     let Some(extra) = script_args(&pick) else {
-        println!("Choix inconnu : {pick} (attendu 1-6, check, warm ou q)");
+        println!("Choix inconnu : {pick} (attendu 1-6, l, check, warm ou q)");
         pause();
         return ExitCode::FAILURE;
     };
