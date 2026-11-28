@@ -38,7 +38,7 @@ if /i "%~1"=="fast" (
   exit /b 0
 )
 if /i "%~1"=="safe" (
-  echo Scene 960x540, textures qui attendent la memoire stable (plus lent).
+  echo Scene 960x540 + lumiere a un seul rebond (interieurs non surexposes).
   %PSH% -NoProfile -ExecutionPolicy Bypass -File "%PS1%" -Mode 2 -LowRes -Safe
   pause
   exit /b 0

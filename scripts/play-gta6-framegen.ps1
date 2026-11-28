@@ -145,6 +145,7 @@ if ($Check) {
             if ($line) { $pic = ($line -split '=')[1] + ' (menu F1)' }
         }
         $why = if ($Fast) { 'fast' } elseif ($Safe) { 'safe' } elseif ($LowRes) { 'lowres' } else { '' }
+        if ($Safe) { $pic = $pic + ' + lumiere a un seul rebond' }
         if ($why) { $pic = $pic + ' -> 540 pour ce lancement (option ' + $why + ', menu F1 inchange)' }
         Write-Host ("image:      {0}" -f $pic)
     }
@@ -267,13 +268,16 @@ if ($LowRes -or $Fast -or $Safe) {
     $more.VICTORY_DLSS_MODE = 'performance'
     Write-Host 'Option lowres : scene 960x540 (DLSS Performance) pour ce lancement ; le menu F1 reste tel quel.'
 }
-# Option safe (PLAY_FRAMEGEN.exe safe) : lowres, mais les rafraichissements de textures attendent que la
-# memoire du titre tienne en place (VICTORY_TEXTURE_NO_WAIT=0, le defaut de foxhound). Le 2026-11-28 16:18,
-# en fast, le journal comptait 200 "a texture picked by index changed after its upload with nothing to
-# tell of it" : des textures lues pendant que le titre les remaniait. Contrepartie : plus lent.
+# Option safe (PLAY_FRAMEGEN.exe safe) : lowres, et l'estimation de lumiere de la couche en UN SEUL
+# rebond. Par defaut elle prend la lumiere de la frame precedente, que l'estimation elle-meme avait
+# relevee : a 0.8 avec des murs qui renvoient 0.6, la lumiere converge vers 1.9 fois un rebond, "more
+# near pale surfaces and lamps (the overexposed rooms)" (crates/victory-gpu/src/ambient.rs). C'est ce
+# qui blanchit les interieurs sur les captures du 2026-11-28 ; VICTORY_AMBIENT_ONCE=1 est le remede
+# documente par l'upstream. (VICTORY_TEXTURE_NO_WAIT=0 a ete essaye le meme jour : 161 avertissements
+# "changed after its upload" au lieu de 200, et 3,6 a 7,2 fps au lieu de 8,7 a 10 — abandonne.)
 if ($Safe) {
-    $more.VICTORY_TEXTURE_NO_WAIT = '0'
-    Write-Host 'Option safe : les textures attendent la memoire stable (moins de textures fausses, plus lent).'
+    $more.VICTORY_AMBIENT_ONCE = '1'
+    Write-Host 'Option safe : estimation de lumiere a un seul rebond (les interieurs ne sont plus surexposes).'
 }
 # Option fast (PLAY_FRAMEGEN.exe fast) : lowres + les deux reglages CPU documentes (docs/README-fxceless.md,
 # 420-450 ms ramenes a 240-350 ms sur la machine de l'upstream). LATE_WAIT=3 laisse les ecritures des

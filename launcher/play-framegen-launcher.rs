@@ -24,7 +24,7 @@ const MENU: &str = "\
   6. Series X 1440p DLSS Quality + 2x      (trop lourd: 32 Go conseilles)
   L. RECOMMANDE SI CA PLANTE : mode 2, scene 960x540 (menu F1 inchange)
   F. PLUS RAPIDE (essai) : lowres + reglages CPU mesures
-  S. FIDELE : lowres, textures qui attendent la memoire stable
+  S. MOINS SUREXPOSE : lowres + lumiere a un seul rebond
   C. Verifier ce PC et ce qui est pret (ne lance rien)
   W. Preconstruire les shaders et pipelines (une fois, long), puis mode 2
   Q. Quitter
