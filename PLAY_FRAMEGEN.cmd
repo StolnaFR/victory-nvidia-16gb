@@ -38,7 +38,7 @@ if /i "%~1"=="fast" (
   exit /b 0
 )
 if /i "%~1"=="safe" (
-  echo Scene 960x540 + lumiere a un seul rebond (interieurs non surexposes).
+  echo Scene 960x540 + lumiere a un seul rebond (le defaut du moteur).
   %PSH% -NoProfile -ExecutionPolicy Bypass -File "%PS1%" -Mode 2 -LowRes -Safe
   pause
   exit /b 0

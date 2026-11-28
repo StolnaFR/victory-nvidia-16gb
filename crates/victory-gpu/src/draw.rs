@@ -838,8 +838,14 @@ pub(crate) static HEAP_TEXTURES_WAITING: AtomicU64 = AtomicU64::new(0);
 pub(crate) static HEAP_TEXTURES_FULL: AtomicU64 = AtomicU64::new(0);
 
 /// Frames after a whole upload of a texture picked by index at which its
-/// memory is looked at again, each counted from the look before.
-const RECHECK_FRAMES: [u64; 5] = [4, 12, 40, 120, 400];
+/// memory is looked at again, each counted from the look before. The last
+/// two are slow because the title fills some textures long after their
+/// first look: in the run of 2026-11-28 16:53, 58 of them were found
+/// changed at the fifth look alone (576 frames after their upload), and a
+/// slot whose looks have run out keeps what its memory held then for the
+/// rest of the run - surfaces in wrong colours, and nothing tells of it
+/// afterwards ("/ no longer looked at").
+const RECHECK_FRAMES: [u64; 7] = [4, 12, 40, 120, 400, 900, 1800];
 
 /// Looks at uploaded textures picked by index that found the memory as it
 /// was, and that found it changed (uploaded again), since the start.
@@ -3282,7 +3288,19 @@ impl State {
                     outcome(slot_outcome::UNCHANGED);
                     tells.tell(index, write, match RECHECK_FRAMES.get(usize::from(looks) + 1) {
                         Some(wait) => Told::Recheck(frame + wait, (at, len), print, looks + 1, uploaded),
-                        None => Told::Done(None),
+                        // Past the chain the slot is looked at again every
+                        // 1800 frames for the rest of the run: 48 KiB read per
+                        // texture per three minutes at 10 fps (about a
+                        // megabyte a frame over 40,000 slots), and a texture
+                        // the title fills late is uploaded instead of keeping
+                        // its first look's bytes for ever.
+                        None => Told::Recheck(
+                            frame + RECHECK_FRAMES[RECHECK_FRAMES.len() - 1],
+                            (at, len),
+                            print,
+                            looks,
+                            uploaded,
+                        ),
                     });
                     continue;
                 }

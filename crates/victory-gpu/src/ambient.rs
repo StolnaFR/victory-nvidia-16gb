@@ -29,8 +29,8 @@
 //! - `constant:<level>`: the constant, as beloooo's fork has it.
 //!
 //! `VICTORY_AMBIENT_SHADE=<strength>,<radius in metres>` sets the creases.
-//! `VICTORY_AMBIENT_ONCE=1`: one bounce of the title's own light, without the
-//! stand-in's light coming back to it ([`once`]).
+//! `VICTORY_AMBIENT_ONCE` (on unless `0`): one bounce of the title's own
+//! light, without the stand-in's light coming back to it ([`once`]).
 //!
 //! The air of a room is lit by the same probes: without rays they hold the
 //! sky's light indoors too, a brown veil at sunset. `VICTORY_AMBIENT_AIR`
@@ -161,8 +161,11 @@ fn specular() -> Option<Specular> {
     *SET.get_or_init(|| parse_specular(&std::env::var("VICTORY_AMBIENT_SPECULAR").unwrap_or_default()))
 }
 
-/// `VICTORY_AMBIENT_ONCE=1`: the estimate is one bounce of the light the
-/// title's own lighting put there, not of the stand-in's too.
+/// `VICTORY_AMBIENT_ONCE`: the estimate is one bounce of the light the
+/// title's own lighting put there, not of the stand-in's too. It is on
+/// unless the switch is `0`: the feedback it removes is what made the lit
+/// rooms white (runs of 2026-11-28), and one bounce is what a stand-in for
+/// light that rays would have gathered should give.
 ///
 /// The light the visible surfaces send out (the estimate's source) is that of
 /// the frame before, which the stand-in had raised: its own light comes back
@@ -171,14 +174,15 @@ fn specular() -> Option<Specular> {
 /// the light settles at `level * e / (1 - level * a)` instead of
 /// `level * (a * l + e)`: at 0.8 and walls that send out 0.6, 1.9 times
 /// one bounce, more near pale surfaces and lamps (the overexposed rooms).
-/// With this switch the raise notes, at the 25 places of each cell that the
-/// next keep reads, which share of the light there is the title's own; the
-/// keep counts each place's light by that share. Light that is the
-/// surface's own (lamps) is counted down as well where the stand-in raised
-/// it: shortcut, no albedo to tell the two apart.
+/// The raise notes, at the 25 places of each cell that the next keep reads,
+/// which share of the light there is the title's own; the keep counts each
+/// place's light by that share. Light that is the surface's own (lamps) is
+/// counted down as well where the stand-in raised it: shortcut, no albedo
+/// to tell the two apart. `VICTORY_AMBIENT_ONCE=0` turns it off (the
+/// estimate then feeds on its own light again).
 fn once() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_AMBIENT_ONCE").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_AMBIENT_ONCE").is_none_or(|v| v != "0"))
 }
 
 /// The most the air scatters, as a multiple of the light around

@@ -269,15 +269,15 @@ if ($LowRes -or $Fast -or $Safe) {
     Write-Host 'Option lowres : scene 960x540 (DLSS Performance) pour ce lancement ; le menu F1 reste tel quel.'
 }
 # Option safe (PLAY_FRAMEGEN.exe safe) : lowres, et l'estimation de lumiere de la couche en UN SEUL
-# rebond. Par defaut elle prend la lumiere de la frame precedente, que l'estimation elle-meme avait
-# relevee : a 0.8 avec des murs qui renvoient 0.6, la lumiere converge vers 1.9 fois un rebond, "more
-# near pale surfaces and lamps (the overexposed rooms)" (crates/victory-gpu/src/ambient.rs). C'est ce
-# qui blanchit les interieurs sur les captures du 2026-11-28 ; VICTORY_AMBIENT_ONCE=1 est le remede
-# documente par l'upstream. (VICTORY_TEXTURE_NO_WAIT=0 a ete essaye le meme jour : 161 avertissements
-# "changed after its upload" au lieu de 200, et 3,6 a 7,2 fps au lieu de 8,7 a 10 — abandonne.)
+# rebond, ce qui est desormais le defaut du moteur pour tous les modes (crates/victory-gpu/src/
+# ambient.rs, VICTORY_AMBIENT_ONCE=0 rend l'ancien comportement). L'ancienne estimation prenait la
+# lumiere de la frame precedente, qu'elle avait elle-meme relevee : a 0.8 avec des murs qui renvoient
+# 0.6, elle convergeait vers 1.9 fois un rebond, "more near pale surfaces and lamps (the overexposed
+# rooms)" — c'est ce qui blanchissait les interieurs sur les captures du 2026-11-28. L'option reste
+# pour forcer le reglage si VICTORY_AMBIENT_ONCE=0 traine dans l'environnement.
 if ($Safe) {
     $more.VICTORY_AMBIENT_ONCE = '1'
-    Write-Host 'Option safe : estimation de lumiere a un seul rebond (les interieurs ne sont plus surexposes).'
+    Write-Host 'Option safe : estimation de lumiere a un seul rebond (le defaut du moteur depuis le 2026-11-28).'
 }
 # Option fast (PLAY_FRAMEGEN.exe fast) : lowres + les deux reglages CPU documentes (docs/README-fxceless.md,
 # 420-450 ms ramenes a 240-350 ms sur la machine de l'upstream). LATE_WAIT=3 laisse les ecritures des

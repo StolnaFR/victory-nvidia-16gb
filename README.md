@@ -178,7 +178,7 @@ réécrit.
 ```
 PLAY_FRAMEGEN.exe lowres     mode 2 avec la scene en 960x540, pour ce lancement
 PLAY_FRAMEGEN.exe fast       lowres + les deux reglages CPU mesures (essai)
-PLAY_FRAMEGEN.exe safe       lowres + lumiere a un seul rebond (interieurs non surexposes)
+PLAY_FRAMEGEN.exe safe       lowres + lumiere a un seul rebond (maintenant le defaut)
 PLAY_FRAMEGEN.exe            le mode choisi, avec le reglage du menu F1
 ```
 
@@ -218,15 +218,21 @@ sur sa machine. Compte sur ~1,3 à 1,5 fois mieux, pas sur 15 fps d'un coup. La 
 Mesure du 2026-11-28 16:18 : **8,7 à 10 fps et aucun plantage** (carte à 6 036 Mo pour un budget de
 6 908 Mo), mais beaucoup plus de défauts visuels. Trois causes distinctes, toutes visibles au journal :
 
-- `a texture picked by index changed after its upload with nothing to tell of it` (200 fois, le
-  plafond de journalisation) : des textures lues pendant que le titre les remaniait.
-  `VICTORY_TEXTURE_NO_WAIT=0` a été essayé le même jour : 161 avertissements au lieu de 200, mais
-  3,6 à 7,2 fps au lieu de 8,7 à 10 — abandonné, le gain ne valait pas le coût.
-- Les intérieurs **blanchis** (capture du magasin) viennent de l'estimation de lumière de la couche :
+- `a texture picked by index changed after its upload with nothing to tell of it` : des textures
+  lues pendant que le titre les remplissait. `VICTORY_TEXTURE_NO_WAIT=0` a été essayé le même jour :
+  161 avertissements au lieu de 200, mais 3,6 à 7,2 fps au lieu de 8,7 à 10 — abandonné.
+  **Corrigé dans le moteur le 2026-11-28** : la mémoire d'une texture était relue cinq fois
+  (4, 12, 40, 120 puis 400 images après son envoi, soit 576 au total), puis plus jamais — or la
+  session de 16:53 en a trouvé **58 changées à cette cinquième et dernière relecture**, donc
+  remplies plus tard encore et gardant pour toujours ce que leur mémoire contenait. Elles sont
+  maintenant relues toutes les 1800 images (48 Kio par texture, ~1 Mo par image sur 40 000
+  textures) : une texture remplie tard finit par arriver au lieu de garder ses mauvaises couleurs.
+- Les intérieurs **blanchis** (capture du magasin) venaient de l'estimation de lumière de la couche :
   elle prend la lumière de la frame précédente, qu'elle avait elle-même relevée, et à 0.8 avec des
   murs qui renvoient 0.6 la lumière converge vers 1,9 fois un rebond — l'upstream parle des
-  « overexposed rooms » (`crates/victory-gpu/src/ambient.rs`). Le remède documenté est
-  `VICTORY_AMBIENT_ONCE=1`, que `PLAY_FRAMEGEN.exe safe` applique.
+  « overexposed rooms » (`crates/victory-gpu/src/ambient.rs`). **Corrigé dans le moteur le
+  2026-11-28** : le rebond unique est désormais le défaut de tous les modes ;
+  `VICTORY_AMBIENT_ONCE=0` rend l'ancien comportement (la lumière qui se renforce elle-même).
 - Le sol et tout ce qui est à l'ombre sont **noirs** : la lumière indirecte et les ombres rayonnées
   du jeu ne sont pas encore implémentées par la couche (voir `docs/README-fxceless.md`, « Light in
   shadow »). Aucun réglage du lanceur n'y changera rien ; `VICTORY_BVH_BUILDER=1` (ray tracing) est
@@ -236,7 +242,8 @@ Mesure du 2026-11-28 16:18 : **8,7 à 10 fps et aucun plantage** (carte à 6 036
 
 Halo et lumières qui bavent (image de nuit) viennent aussi de l'estimation de lumière
 (`VICTORY_AMBIENT=0.8`, `VICTORY_AMBIENT_AIR=1.5`) : la baisser assombrit la scène, l'enlever la rend
-plus noire encore, et `VICTORY_AMBIENT_ONCE=1` est le compromis recommandé par l'upstream.
+plus noire encore. À un seul rebond (le défaut), elle ne se renforce plus d'elle-même ; si un
+intérieur reste trop lumineux, baisse `VICTORY_AMBIENT` (0.6, 0.5) plutôt que de couper l'estimation.
 
 ## Changer de pilote (DDU)
 
