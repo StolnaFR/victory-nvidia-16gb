@@ -165,6 +165,28 @@ Ce qui marche, dans cet ordre :
 3. Ne pas revenir en 1920X1080, ne pas activer la frame generation (+1,5 à 2 Go), ne pas baisser le
    budget VRAM : à 74 % la file s'effondre (5 fps, textures fausses).
 
+### 2026-11-28 15:46 — même cause, autre visage
+
+Avec la scène en 1113x626, la panne revient sous sa première forme, la faute du pilote
+(`0xc0000005 at nvwgf2umx.dll+0x332113`), au bout d'une minute et demie, précédée d'une erreur
+Streamline (`presentCommon() was not observed`) et avec 6 742 Mo réellement occupés sur un budget de
+6 908 Mo. C'est la même exhaustion de VRAM, vue par le pilote au lieu de D3D12.
+
+Par conséquent le lanceur **règle lui-même la taille de la scène sur 960x540** (`DLSS Performance`)
+avant de démarrer : l'image reste en 1920x1080, seule la scène baisse, ce qui rend environ 690 Mo de
+cibles de rendu. Comme la carte n'est occupée qu'à 33 % et que le CPU limite, cela ne coûte presque
+rien en images par seconde. Pour garder ton propre réglage du menu F1 :
+
+```
+set VICTORY_KEEP_PICTURE=1
+PLAY_FRAMEGEN.exe
+```
+
+Si même en 960x540 la carte reste pleine, les deux leviers suivants sont
+`VICTORY_CARD_BUFFERS_MB=768` (les copies de tampons du jeu restent alors en mémoire du PC, ~400 Mo
+de VRAM rendus, un peu plus de trafic PCIe) puis un pilote plus ancien (DDU + réinstallation), la
+faute `nvwgf2umx+0x332113` étant la même qu'au tout premier plantage.
+
 ## Licence et crédits
 
 GPL-3.0 — voir [LICENSE](LICENSE). Ce dépôt est un fork de
