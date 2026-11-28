@@ -178,6 +178,7 @@ réécrit.
 ```
 PLAY_FRAMEGEN.exe lowres     mode 2 avec la scene en 960x540, pour ce lancement
 PLAY_FRAMEGEN.exe fast       lowres + les deux reglages CPU mesures (essai)
+PLAY_FRAMEGEN.exe safe       lowres, textures qui attendent la memoire stable (plus lent)
 PLAY_FRAMEGEN.exe            le mode choisi, avec le reglage du menu F1
 ```
 
@@ -211,6 +212,25 @@ D'où `PLAY_FRAMEGEN.exe fast` : `lowres` plus les deux réglages mesurés par l
 (`VICTORY_LATE_WAIT=3`, `VICTORY_CARD_BUFFERS_MIN_KB=1024`), qui ramenaient 420-450 ms à 240-350 ms
 sur sa machine. Compte sur ~1,3 à 1,5 fois mieux, pas sur 15 fps d'un coup. La seule façon d'afficher
 15 à 20 images serait la frame generation 2x — 1,5 à 2 Go de VRAM, impossible sur 8 Go avec cette scène.
+
+### Ce que `fast` a donné, et d'où viennent les défauts
+
+Mesure du 2026-11-28 16:18 : **8,7 à 10 fps et aucun plantage** (carte à 6 036 Mo pour un budget de
+6 908 Mo), mais beaucoup plus de défauts visuels. Trois causes distinctes, toutes visibles au journal :
+
+- `a texture picked by index changed after its upload with nothing to tell of it` (200 fois, le
+  plafond de journalisation) : des textures lues pendant que le titre les remaniait. C'est ce que
+  `PLAY_FRAMEGEN.exe safe` corrige (`VICTORY_TEXTURE_NO_WAIT=0`, le défaut de foxhound) — plus lent.
+- Le sol et tout ce qui est à l'ombre sont **noirs** : la lumière indirecte et les ombres rayonnées
+  du jeu ne sont pas encore implémentées par la couche (voir `docs/README-fxceless.md`, « Light in
+  shadow »). Aucun réglage du lanceur n'y changera rien ; `VICTORY_BVH_BUILDER=1` (ray tracing) est
+  marqué « slow, broken » et n'a pas à être activé.
+- Un tirage est perdu quand la table de descripteurs d'une liste n'a plus de place
+  (`no free dynamic descriptor slots`, une fois par partie) : un objet peut manquer.
+
+Halo et lumières qui bavent (image de nuit) viennent de l'estimation de lumière
+(`VICTORY_AMBIENT=0.8`, `VICTORY_AMBIENT_AIR=1.5`) : la baisser assombrit la scène, l'enlever la
+rend plus noire encore.
 
 ## Changer de pilote (DDU)
 

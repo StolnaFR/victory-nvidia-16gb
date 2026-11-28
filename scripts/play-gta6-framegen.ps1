@@ -23,7 +23,8 @@ param(
     [switch]$NoBackup,
     [switch]$Warm,
     [switch]$LowRes,
-    [switch]$Fast
+    [switch]$Fast,
+    [switch]$Safe
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
@@ -143,7 +144,7 @@ if ($Check) {
             $line = (@(Get-Content $savedFile | Where-Object { $_ -match '^VICTORY_MENU_S_RES=' }) | Select-Object -Last 1)
             if ($line) { $pic = ($line -split '=')[1] + ' (menu F1)' }
         }
-        $why = if ($Fast) { 'fast' } elseif ($LowRes) { 'lowres' } else { '' }
+        $why = if ($Fast) { 'fast' } elseif ($Safe) { 'safe' } elseif ($LowRes) { 'lowres' } else { '' }
         if ($why) { $pic = $pic + ' -> 540 pour ce lancement (option ' + $why + ', menu F1 inchange)' }
         Write-Host ("image:      {0}" -f $pic)
     }
@@ -262,9 +263,17 @@ else { Write-Host ("Tuning for {0} logical CPUs, {1} GB RAM, {2} MB VRAM: {3}" -
 # 6908, 1556 Mo de cibles de rendu) et le pilote a faut a nvwgf2umx+0x332113 ; en 960x540 les cibles
 # de rendu prennent ~690 Mo de moins, pour presque aucune image perdue (carte occupee a 33 %, CPU
 # limitant).
-if ($LowRes -or $Fast) {
+if ($LowRes -or $Fast -or $Safe) {
     $more.VICTORY_DLSS_MODE = 'performance'
     Write-Host 'Option lowres : scene 960x540 (DLSS Performance) pour ce lancement ; le menu F1 reste tel quel.'
+}
+# Option safe (PLAY_FRAMEGEN.exe safe) : lowres, mais les rafraichissements de textures attendent que la
+# memoire du titre tienne en place (VICTORY_TEXTURE_NO_WAIT=0, le defaut de foxhound). Le 2026-11-28 16:18,
+# en fast, le journal comptait 200 "a texture picked by index changed after its upload with nothing to
+# tell of it" : des textures lues pendant que le titre les remaniait. Contrepartie : plus lent.
+if ($Safe) {
+    $more.VICTORY_TEXTURE_NO_WAIT = '0'
+    Write-Host 'Option safe : les textures attendent la memoire stable (moins de textures fausses, plus lent).'
 }
 # Option fast (PLAY_FRAMEGEN.exe fast) : lowres + les deux reglages CPU documentes (docs/README-fxceless.md,
 # 420-450 ms ramenes a 240-350 ms sur la machine de l'upstream). LATE_WAIT=3 laisse les ecritures des
