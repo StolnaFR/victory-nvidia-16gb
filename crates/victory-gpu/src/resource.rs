@@ -1886,7 +1886,10 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
         // world makes in its first frame ([`targets_room_kept`]) counts as
         // used.
         Some([budget, used, ..]) => {
-            used.saturating_sub(crate::pool::texture_room()) + crate::shadow::card_room_kept() + targets_room_kept()
+            used.saturating_sub(crate::pool::texture_room())
+                + crate::shadow::card_room_kept()
+                + targets_room_kept()
+                + buffers_room_kept()
                 < room_line(budget)
         }
         None => filled < WITHOUT_BUDGET,
@@ -1978,13 +1981,45 @@ fn targets_kept(most: u64, targets: u64, still_ms: u64, settle: u64) -> u64 {
     }
 }
 
+/// The bytes of the card's memory the queue leaves free for the title's own
+/// allocations, which ask for none: command allocators and command lists,
+/// upload, read-back and shared buffers, vertex and index buffers made at a
+/// submit (`VICTORY_CARD_ROOM_FOR_BUFFERS_MB`, 256; 0: none, as before).
+///
+/// Measured on this machine: 2026-11-28 15:36 the queue held 6,827 MB of a
+/// budget of 7,067 and D3D12 refused a command allocator (`0x8007000E`,
+/// "a host state prelude did not record"); 19:15 the same thing ended a run:
+/// upload buffers of 4 MB and 256 KB, read-backs of 352 KB and shared buffers
+/// of 32 KB were all refused, and five seconds later the device was gone
+/// (`0x887A0005`). With `VICTORY_TEXTURE_ROOM_PERCENT` set, [`room_line`] no
+/// longer leaves [`line_for`]'s margin, so nothing was left under the queue's
+/// line for the title itself; this is that margin, in bytes.
+#[cfg(windows)]
+pub(crate) fn buffers_room_kept() -> u64 {
+    static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let mb = *MOST.get_or_init(|| {
+        std::env::var("VICTORY_CARD_ROOM_FOR_BUFFERS_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(256)
+    });
+    buffers_kept(Some(mb))
+}
+
+/// [`buffers_room_kept`]'s bytes for a switch `mb` (at most 2,048 MB).
+#[cfg(any(windows, test))]
+fn buffers_kept(mb: Option<u64>) -> u64 {
+    mb.map_or(256 << 20, |mb| mb.min(2048) << 20)
+}
+
 /// What [`room`] weighs now, in MB, for the log: the card's budget, its
 /// use, the free part of the texture blocks, what is kept for card copies
-/// of title buffers and for render targets, and the line. `None` without
-/// the system's numbers, or under `VICTORY_TEXTURE_BUDGET_MB` (which
-/// weighs the textures' own bytes instead).
+/// of title buffers, for render targets and for the title's own allocations,
+/// and the line. `None` without the system's numbers, or under
+/// `VICTORY_TEXTURE_BUDGET_MB` (which weighs the textures' own bytes
+/// instead).
 #[cfg(windows)]
-pub(crate) fn room_terms(memory: Option<[u64; 4]>) -> Option<[u64; 6]> {
+pub(crate) fn room_terms(memory: Option<[u64; 4]>) -> Option<[u64; 7]> {
     if std::env::var_os("VICTORY_TEXTURE_BUDGET_MB").is_some() {
         return None;
     }
@@ -1996,6 +2031,7 @@ pub(crate) fn room_terms(memory: Option<[u64; 4]>) -> Option<[u64; 6]> {
             crate::pool::texture_room(),
             crate::shadow::card_room_kept(),
             targets_room_kept(),
+            buffers_room_kept(),
             room_line(budget),
         ]
         .map(|bytes| bytes >> 20),
@@ -2332,7 +2368,8 @@ pub(crate) fn let_go_idle() {
         Some([budget, used, ..]) if keep => {
             let used = used.saturating_sub(crate::pool::texture_room())
                 + crate::shadow::card_room_kept()
-                + targets_room_kept();
+                + targets_room_kept()
+                + buffers_room_kept();
             crate::host::vram_keep_below(budget, used, room_line(budget))
         }
         _ => (crate::host::vram_idle_ms(memory), u64::MAX),
@@ -5210,6 +5247,17 @@ float4 lit() : SV_Target { return 1.0; }
         // 6 GB: 90 % (768 MiB would be more than a tenth).
         assert_eq!(line_for(6_000 * MIB), 6_000 * MIB / 100 * 90);
         assert_eq!(line_for(0), 0);
+    }
+
+    /// The room kept for the title's own allocations: 256 MiB unless the
+    /// switch says otherwise, and never none by accident (`0` says none).
+    #[test]
+    fn room_for_the_titles_own_allocations_is_256_mib_unless_told() {
+        const MIB: u64 = 1 << 20;
+        assert_eq!(buffers_kept(None), 256 * MIB);
+        assert_eq!(buffers_kept(Some(512)), 512 * MIB);
+        assert_eq!(buffers_kept(Some(0)), 0);
+        assert_eq!(buffers_kept(Some(99_999)), 2048 * MIB);
     }
 
     /// The room kept for render targets goes once the world's targets are

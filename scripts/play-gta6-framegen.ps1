@@ -255,6 +255,12 @@ if ($smallRam) { $more.VICTORY_PIPELINE_WORKERS = '2' }
 # refuse d'allouer un allocateur de commandes (0x8007000E : "host state prelude did not record").
 # Une valeur explicite dans l'environnement est respectee, pour essayer 90 ou 92 sans toucher a ce
 # fichier (90 / 88 laissent 470 a 750 Mo au pilote, au prix de rechargements de textures).
+#
+# Depuis le 2026-11-28 19:15, le moteur garde EN PLUS 256 Mo sous cette ligne pour les allocations du
+# titre lui-meme (allocateurs de commandes, tampons d'envoi, de relecture et partages), qui ne
+# demandent aucune place : a 94 % sans cette reserve, D3D12 a refuse des tampons de 4 Mo et de 32 Ko,
+# puis le peripherique a ete retire (0x887A0005). 94 % vaut donc maintenant ~91 % pour les textures.
+# VICTORY_CARD_ROOM_FOR_BUFFERS_MB=0 enleve la reserve (ancien comportement), =512 l'augmente.
 if ($smallVram -and -not $env:VICTORY_TEXTURE_ROOM_PERCENT) { $more.VICTORY_TEXTURE_ROOM_PERCENT = '94' }
 if ($env:GTA6_NO_TUNE -eq '1') { $more = @{}; Write-Host 'GTA6_NO_TUNE=1: foxhound defaults (no pool or placed-order tuning).' }
 else { Write-Host ("Tuning for {0} logical CPUs, {1} GB RAM, {2} MB VRAM: {3}" -f $cpus, $ramGb, $vramMb, (($more.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' ')) }

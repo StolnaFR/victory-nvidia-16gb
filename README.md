@@ -195,6 +195,32 @@ la scène : `VICTORY_TEXTURE_ROOM_PERCENT=90` (ligne de la file plus basse) et
 `VICTORY_CARD_BUFFERS_MB=768` (les copies de tampons du jeu restent en mémoire du PC, ~400 Mo de VRAM
 rendus, un peu plus de trafic PCIe).
 
+### 2026-11-28 19:15 — la carte se remplit, puis le GPU est retiré
+
+Partie de 9 minutes en scène 960x540 (`performance`). Le journal montre deux choses, dans cet ordre :
+
+- **les textures n'arrivent plus** : 85 576 envoyées (3 830 Mo), mais 33 478 en attente et 46 148
+  « passed over unmapped » (leur mémoire n'était plus mappée au moment où le dessin la lisait). La
+  file répond « no room, new textures wait » : 6 477 Mo pesés (6 326 Mo de ligne, 94 % d'un budget
+  de 6 730 Mo). C'est ce qui donne les surfaces fausses ou absentes dehors.
+- **puis D3D12 refuse tout** : `no upload buffer ... 0x8007000E` (4 Mo, puis 256 Ko), `no read-back
+  buffer`, `no shared buffer`, et cinq secondes plus tard `device removed: 0x887A0005`.
+
+Même mécanisme que le plantage de 15:36 : la file s'arrête à sa ligne, mais à 94 % il ne reste
+**rien sous cette ligne** pour les allocations du titre (allocateurs de commandes, tampons d'envoi,
+de relecture et partagés), qui ne demandent aucune place.
+
+**Corrigé dans le moteur le 2026-11-28 (soir)** : `crate::resource::room` pèse 256 Mo de plus,
+réservés à ces allocations (`VICTORY_CARD_ROOM_FOR_BUFFERS_MB` : 0 rend l'ancien comportement, 512
+en garde davantage). La file s'arrête donc vers 91 % au lieu de 94 % : un peu moins de textures
+gardées, mais de la place pour que le jeu alloue — c'est la différence entre des textures qui
+manquent et un périphérique retiré. Le lanceur ne force plus `VICTORY_RIPE_BLOCKS=0` (blocs utilisés
+dès leur création) : le moteur refait des blocs d'avance, comme l'upstream.
+
+Si des textures manquent encore dehors, c'est la place et pas un bug : baisser la scène (F1) ou
+fermer ce qui prend de la VRAM (navigateur, Discord) rend plus que de monter la ligne. Et si le
+plantage ne revient pas, `VICTORY_CARD_ROOM_FOR_BUFFERS_MB=128` rend la moitié de la réserve.
+
 ## Viser plus d'images par seconde
 
 Mesure du 2026-11-28 16:05, course poursuite, scène en 960x540 : 4,8 à 8,6 fps, 117 à 207 ms par frame.
