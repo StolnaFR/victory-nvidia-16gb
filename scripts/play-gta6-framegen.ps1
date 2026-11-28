@@ -22,7 +22,8 @@ param(
     [switch]$Check,
     [switch]$NoBackup,
     [switch]$Warm,
-    [switch]$LowRes
+    [switch]$LowRes,
+    [switch]$Fast
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
@@ -142,7 +143,8 @@ if ($Check) {
             $line = (@(Get-Content $savedFile | Where-Object { $_ -match '^VICTORY_MENU_S_RES=' }) | Select-Object -Last 1)
             if ($line) { $pic = ($line -split '=')[1] + ' (menu F1)' }
         }
-        if ($LowRes) { $pic = $pic + ' -> 540 pour ce lancement (option lowres, menu F1 inchange)' }
+        $why = if ($Fast) { 'fast' } elseif ($LowRes) { 'lowres' } else { '' }
+        if ($why) { $pic = $pic + ' -> 540 pour ce lancement (option ' + $why + ', menu F1 inchange)' }
         Write-Host ("image:      {0}" -f $pic)
     }
     if ($smallRam -and $pageFileMb -lt 32768) {
@@ -260,9 +262,19 @@ else { Write-Host ("Tuning for {0} logical CPUs, {1} GB RAM, {2} MB VRAM: {3}" -
 # 6908, 1556 Mo de cibles de rendu) et le pilote a faut a nvwgf2umx+0x332113 ; en 960x540 les cibles
 # de rendu prennent ~690 Mo de moins, pour presque aucune image perdue (carte occupee a 33 %, CPU
 # limitant).
-if ($LowRes) {
+if ($LowRes -or $Fast) {
     $more.VICTORY_DLSS_MODE = 'performance'
     Write-Host 'Option lowres : scene 960x540 (DLSS Performance) pour ce lancement ; le menu F1 reste tel quel.'
+}
+# Option fast (PLAY_FRAMEGEN.exe fast) : lowres + les deux reglages CPU documentes (docs/README-fxceless.md,
+# 420-450 ms ramenes a 240-350 ms sur la machine de l'upstream). LATE_WAIT=3 laisse les ecritures des
+# vols se faire en bas de pipe ; CARD_BUFFERS_MIN_KB=1024 ne copie sur la carte que les tampons de 1 Mo
+# et plus (moins de comparaisons par frame, plus de lectures par le bus). A mesurer : le journal donne le
+# detail frame par frame.
+if ($Fast) {
+    $more.VICTORY_LATE_WAIT = '3'
+    $more.VICTORY_CARD_BUFFERS_MIN_KB = '1024'
+    Write-Host 'Option fast : LATE_WAIT=3 et copies sur la carte a partir de 1 Mo (reglages mesures de l''upstream).'
 }
 $opts = @{ SeriesS = $chosen.SeriesS; Dlss = $chosen.Dlss; FrameGen = $chosen.FrameGen; Fps = $chosen.Fps }
 $opts.More = $more

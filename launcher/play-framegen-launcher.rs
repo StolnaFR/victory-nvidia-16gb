@@ -23,6 +23,7 @@ const MENU: &str = "\
   5. Series X 1440p DLSS Performance + 2x  (trop lourd: 8 Go de VRAM)
   6. Series X 1440p DLSS Quality + 2x      (trop lourd: 32 Go conseilles)
   L. RECOMMANDE SI CA PLANTE : mode 2, scene 960x540 (menu F1 inchange)
+  F. PLUS RAPIDE (essai) : lowres + reglages CPU mesures
   C. Verifier ce PC et ce qui est pret (ne lance rien)
   W. Preconstruire les shaders et pipelines (une fois, long), puis mode 2
   Q. Quitter
@@ -79,12 +80,13 @@ fn script_args(pick: &str) -> Option<Vec<String>> {
         "CHECK" => Some(vec!["-Check".into()]),
         "WARM" => Some(vec!["-Mode".into(), "2".into(), "-Warm".into()]),
         "L" | "LOWRES" => Some(vec!["-Mode".into(), "2".into(), "-LowRes".into()]),
+        "F" | "FAST" => Some(vec!["-Mode".into(), "2".into(), "-LowRes".into(), "-Fast".into()]),
         _ => None,
     }
 }
 
 fn ask() -> Option<String> {
-    print!("{MENU}\nChoisis 1-6, C, W, L ou Q : ");
+    print!("{MENU}\nChoisis 1-6, C, W, L, F ou Q : ");
     let _ = io::stdout().flush();
     let mut line = String::new();
     if io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
@@ -117,7 +119,7 @@ fn main() -> ExitCode {
     };
 
     let Some(extra) = script_args(&pick) else {
-        println!("Choix inconnu : {pick} (attendu 1-6, l, check, warm ou q)");
+        println!("Choix inconnu : {pick} (attendu 1-6, l, f, check, warm ou q)");
         pause();
         return ExitCode::FAILURE;
     };

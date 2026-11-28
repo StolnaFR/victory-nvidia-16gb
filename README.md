@@ -19,7 +19,7 @@ profils adaptés à cette machine, des garde-fous mémoire, et il documente ce q
 
 | Fichier | Rôle |
 |---|---|
-| `PLAY_FRAMEGEN.exe` | Lanceur un-clic **en exécutable** (353 Ko, aucune dépendance), menu en français : 6 modes, `lowres`, `check`, `warm` |
+| `PLAY_FRAMEGEN.exe` | Lanceur un-clic **en exécutable** (353 Ko, aucune dépendance), menu en français : 6 modes, `lowres`, `fast`, `check`, `warm` |
 | `scripts/play-gta6-framegen.ps1` | Détection CPU / RAM / VRAM / pilote, profils, tuning mémoire, contrôles avant lancement |
 | `launcher/play-framegen-launcher.rs` | Source du lanceur `.exe`, compilé par `scripts/build-launcher.ps1` |
 | `PLAY_FRAMEGEN.cmd` | Le même lanceur en script batch, gardé en secours |
@@ -177,6 +177,7 @@ réécrit.
 
 ```
 PLAY_FRAMEGEN.exe lowres     mode 2 avec la scene en 960x540, pour ce lancement
+PLAY_FRAMEGEN.exe fast       lowres + les deux reglages CPU mesures (essai)
 PLAY_FRAMEGEN.exe            le mode choisi, avec le reglage du menu F1
 ```
 
@@ -184,10 +185,32 @@ PLAY_FRAMEGEN.exe            le mode choisi, avec le reglage du menu F1
 960x540, ce qui rend environ 690 Mo de cibles de rendu. La carte n'étant occupée qu'à 33 % et le CPU
 limitant, cela ne coûte presque rien en images par seconde.
 
-Si même en 960x540 la carte reste pleine : `VICTORY_CARD_BUFFERS_MB=768` (les copies de tampons du jeu
-restent en mémoire du PC, ~400 Mo de VRAM rendus, un peu plus de trafic PCIe), puis un autre pilote —
-la faute `nvwgf2umx+0x332113` est la même qu'au tout premier plantage, voir « Changer de pilote
-(DDU) » ci-dessous.
+### 2026-11-28 16:14 — encore au-dessus du budget (GPU retiré)
+
+Plus loin dans la course (9 minutes) et avec la scène en 960x540, mais la carte était à 7 544 Mo pour
+un budget de 6 908 Mo : cette fois ce n'est plus une faute `nvwgf2umx` mais un `device removed`
+(« le GPU ne répondra à aucune autre commande »). Le lowres a donc aidé sans suffire. À combiner avec
+la scène : `VICTORY_TEXTURE_ROOM_PERCENT=90` (ligne de la file plus basse) et
+`VICTORY_CARD_BUFFERS_MB=768` (les copies de tampons du jeu restent en mémoire du PC, ~400 Mo de VRAM
+rendus, un peu plus de trafic PCIe).
+
+## Viser plus d'images par seconde
+
+Mesure du 2026-11-28 16:05, course poursuite, scène en 960x540 : 4,8 à 8,6 fps, 117 à 207 ms par frame.
+Le journal dit où passe le temps :
+
+- **0,0 ms sur la carte** : le GPU n'est pas la limite.
+- 61 à 80 ms de préparation sur le thread qui soumet, dont 33 à 48 ms de copies de tampons du titre
+  (68 à 80 Mo par frame) et 2 à 3 ms de textures.
+- 13 à 19 ms de copy-back.
+- 80 460 appels de listes traduits par frame, **1 229 ms de temps CPU cumulé** (tous threads) : c'est
+  la vraie limite. Réparti sur 12 threads, cela donne 117 à 207 ms par frame, donc 5 à 8 fps, et
+  baisser la résolution n'y change rien : ce coût suit le nombre de draws (6 400 à 7 900 par frame).
+
+D'où `PLAY_FRAMEGEN.exe fast` : `lowres` plus les deux réglages mesurés par l'upstream
+(`VICTORY_LATE_WAIT=3`, `VICTORY_CARD_BUFFERS_MIN_KB=1024`), qui ramenaient 420-450 ms à 240-350 ms
+sur sa machine. Compte sur ~1,3 à 1,5 fois mieux, pas sur 15 fps d'un coup. La seule façon d'afficher
+15 à 20 images serait la frame generation 2x — 1,5 à 2 Go de VRAM, impossible sur 8 Go avec cette scène.
 
 ## Changer de pilote (DDU)
 

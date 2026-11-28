@@ -31,6 +31,12 @@ if /i "%~1"=="lowres" (
   pause
   exit /b 0
 )
+if /i "%~1"=="fast" (
+  echo Scene 960x540 + reglages CPU mesures, pour ce lancement.
+  %PSH% -NoProfile -ExecutionPolicy Bypass -File "%PS1%" -Mode 2 -LowRes -Fast
+  pause
+  exit /b 0
+)
 set "PICK=%~1"
 if not "%PICK%"=="" goto :run
 
