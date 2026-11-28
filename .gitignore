@@ -87,3 +87,7 @@ Thumbs.db
 # What the F1 menu saved
 /victory-settings.txt
 /victory-settings.*.txt
+
+# Objets laisses par une compilation du lanceur interrompue
+/PLAY_FRAMEGEN.*.o
+*.rcgu.o
