@@ -128,7 +128,13 @@ if ($Check) {
         Write-Host 'Reglages 16 Go : 2 ouvriers de pipelines, Series S conseille, fichier d''echange sur le SSD.'
     }
     if ($smallVram) {
-        Write-Host 'anti-crash: attente memoire stable (TEXTURE_NO_WAIT=0), garde de RAM libre, fichier d''echange 48 Go'
+        Write-Host 'anti-crash: garde de RAM libre, fichier d''echange 48 Go, file de textures sous sa ligne'
+        $room = if ($env:VICTORY_TEXTURE_ROOM_PERCENT) {
+            "$($env:VICTORY_TEXTURE_ROOM_PERCENT) (VICTORY_TEXTURE_ROOM_PERCENT, environnement)"
+        } else {
+            '94 (reglage de ce fork, pour 8 Go de VRAM)'
+        }
+        Write-Host ("textures:   file a {0} % du budget de la carte" -f $room)
     }
     if ($smallRam -and $pageFileMb -lt 32768) {
         Write-Host ("fichier d'echange: {0} Mo (49152 Mo conseilles : SET-PAGEFILE.cmd, une fois, puis redemarrage)" -f $pageFileMb)
@@ -231,7 +237,12 @@ if ($smallRam) { $more.VICTORY_PIPELINE_WORKERS = '2' }
 # 2026-11-28 14:50 : "no room" en boucle, textures rechargees 200 fois, 82 ms de rafraichissement par
 # frame). 94 pour cent rend aux textures ce que les copies de tampons leur prennent : moins de
 # rechargements, donc moins de textures fausses et de CPU perdu.
-if ($smallVram) { $more.VICTORY_TEXTURE_ROOM_PERCENT = '94' }
+# Mais 94 pour cent laisse peu au pilote : le 2026-11-28 15:36, en pleine course poursuite, la file
+# occupait 6827 Mo d'un budget de 7067 (6101 Mo de textures + 1574 Mo de cibles de rendu) et D3D12 a
+# refuse d'allouer un allocateur de commandes (0x8007000E : "host state prelude did not record").
+# Une valeur explicite dans l'environnement est respectee, pour essayer 90 ou 92 sans toucher a ce
+# fichier (90 / 88 laissent 470 a 750 Mo au pilote, au prix de rechargements de textures).
+if ($smallVram -and -not $env:VICTORY_TEXTURE_ROOM_PERCENT) { $more.VICTORY_TEXTURE_ROOM_PERCENT = '94' }
 if ($env:GTA6_NO_TUNE -eq '1') { $more = @{}; Write-Host 'GTA6_NO_TUNE=1: foxhound defaults (no pool or placed-order tuning).' }
 else { Write-Host ("Tuning for {0} logical CPUs, {1} GB RAM, {2} MB VRAM: {3}" -f $cpus, $ramGb, $vramMb, (($more.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' ')) }
 $opts = @{ SeriesS = $chosen.SeriesS; Dlss = $chosen.Dlss; FrameGen = $chosen.FrameGen; Fps = $chosen.Fps }

@@ -126,7 +126,8 @@ machine.
 
 ## Plantages connus
 
-Les plantages observés sur cette machine sont **dans le pilote NVIDIA**, pas dans le jeu :
+Les deux premiers plantages observés sur cette machine étaient **dans le pilote NVIDIA**, pas dans le
+jeu :
 
 ```
 unhandled exception 0xc0000005 at nvwgf2umx.dll+0x332113 (read 0x36)
@@ -137,6 +138,32 @@ Les deux sont arrivés juste après la création d'un pipeline, avec la carte pl
 saturée. Mitigations, dans cet ordre : fichier d'échange de 48 Go, `warm` pour ne plus créer de
 pipeline en jeu, applications fermées avant de jouer. Si ça se reproduit au même offset, c'est un
 défaut de la version du pilote : réinstallation propre (DDU) et essai d'une autre version.
+
+### 2026-11-28 15:36 — carte pleine (`0x8007000E`)
+
+Une fois le fichier d'échange passé à 48 Go, la panne change de nature : plus de faute du pilote,
+mais un refus d'allocation D3D12 en pleine course poursuite :
+
+```
+ERROR victory_gpu::host: a host state prelude did not record (... 0x8007000E)
+ERROR victory_gpu::host: a host command list did not close (... 0x8007000E)
+```
+
+La mémoire vive ne manquait pas cette fois (41 Go de mémoire engagée disponible) : c'est la **VRAM**.
+Au plantage, la file de textures occupait 6 101 Mo et les cibles de rendu 1 574 Mo, soit 6 827 Mo
+sur un budget de 7 067 Mo — 240 Mo libres pour le pilote, qui n'a plus pu allouer ses allocateurs de
+commandes. La scène demandait donc plus que les 8 Go de la carte.
+
+Ce qui marche, dans cet ordre :
+
+1. **F1 → SERIES S PICTURE → 1113X626** (ou 960X540). La carte n'était occupée qu'à 33 % et le
+   facteur limitant est le CPU : baisser l'image ne coûte presque rien en images par seconde et
+   libère environ 0,8 Go de cibles de rendu.
+2. Si ça manque encore : `set VICTORY_TEXTURE_ROOM_PERCENT=90` dans la fenêtre du lanceur avant de
+   démarrer (le lanceur respecte désormais la variable), ce qui laisse ~470 Mo de plus au pilote, au
+   prix de rechargements de textures.
+3. Ne pas revenir en 1920X1080, ne pas activer la frame generation (+1,5 à 2 Go), ne pas baisser le
+   budget VRAM : à 74 % la file s'effondre (5 fps, textures fausses).
 
 ## Licence et crédits
 
