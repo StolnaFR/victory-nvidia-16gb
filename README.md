@@ -19,8 +19,10 @@ profils adaptés à cette machine, des garde-fous mémoire, et il documente ce q
 
 | Fichier | Rôle |
 |---|---|
-| `PLAY_FRAMEGEN.cmd` | Lanceur un-clic, menu en français : 6 modes, `check`, `warm` |
+| `PLAY_FRAMEGEN.exe` | Lanceur un-clic **en exécutable** (353 Ko, aucune dépendance), menu en français : 6 modes, `check`, `warm` |
 | `scripts/play-gta6-framegen.ps1` | Détection CPU / RAM / VRAM / pilote, profils, tuning mémoire, contrôles avant lancement |
+| `launcher/play-framegen-launcher.rs` | Source du lanceur `.exe`, compilé par `scripts/build-launcher.ps1` |
+| `PLAY_FRAMEGEN.cmd` | Le même lanceur en script batch, gardé en secours |
 | `SET-PAGEFILE.cmd` | Règle un fichier d'échange fixe de 48 Go (administrateur, une fois, puis redémarrage) |
 | `README-upstream.md` | Documentation d'origine, conservée telle quelle |
 
@@ -60,18 +62,34 @@ transforment pas ce chiffre. C'est cohérent avec l'exigence de 32 Go de l'upstr
    dossier (ou `game_dir.txt` avec son chemin).
 2. **Une fois** : clic droit sur `SET-PAGEFILE.cmd` → *Exécuter en tant qu'administrateur*, puis
    redémarrer Windows.
-3. `PLAY_FRAMEGEN.cmd check` — doit afficher la carte, la VRAM, la RAM libre et `49152 Mo` de
+3. `PLAY_FRAMEGEN.exe check` — doit afficher la carte, la VRAM, la RAM libre et `49152 Mo` de
    fichier d'échange.
-4. `PLAY_FRAMEGEN.cmd warm` — **recommandé, long** (plusieurs heures, une seule fois) : construit
+4. `PLAY_FRAMEGEN.exe warm` — **recommandé, long** (plusieurs heures, une seule fois) : construit
    d'avance les shaders et les pipelines du jeu. Les deux plantages observés ici sont arrivés sur la
    création d'un pipeline en pleine partie ; en les construisant avant, ce moment disparaît.
-5. `PLAY_FRAMEGEN.cmd` puis **1** (premier démarrage, le plus sûr), ensuite **2** (ou **3** si tu
+5. `PLAY_FRAMEGEN.exe` puis **1** (premier démarrage, le plus sûr), ensuite **2** (ou **3** si tu
    veux plus d'images).
 
 En jeu : **F1** ouvre les réglages, **F3** affiche les statistiques.
 
 Le premier démarrage compile la couche (quelques minutes) et télécharge une fois les fichiers DLSS
 de NVIDIA (~70 Mo).
+
+## Release (lanceur `.exe`)
+
+Le lanceur est livré en exécutable : **`PLAY_FRAMEGEN.exe`** (353 Ko, CRT statique, rien à installer).
+Double-clic = le même menu que `PLAY_FRAMEGEN.cmd`, sans passer par un script batch. Les arguments
+fonctionnent aussi : `PLAY_FRAMEGEN.exe check`, `PLAY_FRAMEGEN.exe warm`, `PLAY_FRAMEGEN.exe 2`.
+
+- **Téléchargement :** l'asset `PLAY_FRAMEGEN.exe` de la dernière *release* du dépôt, ou
+  `release/victory-nvidia-16gb-launcher-win64.zip` (exécutable + ce mode d'emploi).
+- **Installation :** poser l'exécutable à la racine du dépôt, à côté du dossier `scripts\`.
+- **Recompiler :** `scripts\build-launcher.ps1` (rustc, quelques secondes) ; source dans
+  `launcher/play-framegen-launcher.rs`.
+
+L'exécutable ne remplace pas la couche : il lui faut le dossier `scripts\` et
+`target\release\victory.exe` (compilé au premier démarrage), donc un clone du dépôt et le dump du jeu.
+
 
 ## Les modes
 
