@@ -1,21 +1,86 @@
-# One-click GTA VI on trustno1-coder/VIctory-NVIDIA (foxhound base): DLSS Super Resolution + DLSS frame generation.
-# PLAY_FRAMEGEN.cmd runs this. What it does, in order:
-#   1. finds the game folder (game_dir.txt in the repository folder, else a search of every drive)
-#   2. backs up the saves (%LOCALAPPDATA%\victory\data\7952987A) and checks every file by SHA-256
-#   3. gets NVIDIA's DLSS files once (scripts\get-nvidia-sdks.ps1, from github.com/NVIDIA-RTX/Streamline)
-#   4. starts scripts\play-foxhound.ps1, which builds the layer the first time (a few minutes)
-# Modes: 1 Series X 1440p + DLSS Quality + frame generation 2x (default)
-#        2 same without frame generation
-#        3 Series S + DLSS Quality + frame generation 2x (faster, softer)
-#        4 Series X 1440p + DLSS Performance + frame generation 2x
+# Lancier GTA VI sur trustno1-coder/VIctory-NVIDIA (base foxhound), adapte au PC de ce dossier :
+# Ryzen 5 5500 (6 coeurs / 12 threads), GeForce RTX 4060 8 Go de VRAM, 16 Go de RAM.
+# PLAY_FRAMEGEN.cmd lance ce fichier. Ce qu'il fait, dans l'ordre :
+#   1. lit ce PC (coeurs logiques, RAM, carte, VRAM, pilote) et en deduit les pools de threads,
+#      les ouvriers de pipelines et la place laissee aux textures sur la carte
+#   2. verifie le fichier d'echange (indispensable avec 16 Go de RAM) et la planification GPU (HAGS)
+#   3. trouve le dossier du jeu (game_dir.txt, le dossier voisin GTA6.Xbox.v1.0.2.1, puis une recherche)
+#   4. sauvegarde les sauvegardes et verifie chaque fichier par SHA-256
+#   5. telecharge les fichiers DLSS de NVIDIA une fois (about 70 MB)
+#   6. lance scripts\play-foxhound.ps1, qui compile la couche au premier demarrage
+# Modes :
+#   1 PREMIER DEMARRAGE : Series S + DLSS Quality, sans frame generation, 30 fps (le plus sur)
+#   2 RECOMMANDE        : Series S + DLSS Quality + frame generation 2x, 60 fps
+#   3 PLUS RAPIDE       : Series S + DLSS Performance + frame generation 2x (plus flou)
+#   4 SANS PLAFOND      : Series S + DLSS Quality, sans frame generation, sans cap
+#   5 Series X 1440p DLSS Performance + 2x (au-dela de 8 Go de VRAM : avertissement)
+#   6 Series X 1440p DLSS Quality + 2x (32 Go de RAM / 12 Go de VRAM : avertissement)
+#   -Warm (PLAY_FRAMEGEN.cmd warm) : construit d'avance les shaders et pipelines du jeu, puis joue le mode 2.
 param(
     [ValidateSet('1', '2', '3', '4', '5', '6')][string]$Mode = '1',
     [string]$GameDir = '',
     [switch]$Check,
-    [switch]$NoBackup
+    [switch]$NoBackup,
+    [switch]$Warm
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
+
+# --- 1. Ce PC -----------------------------------------------------------------------------------
+$cpus = [Environment]::ProcessorCount
+$ramGb = 0
+try { $ramGb = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB, 1) } catch { }
+$freeRamMb = 0
+try { $freeRamMb = [int]((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1KB) } catch { }
+$gpuName = ''
+$vramMb = 0
+$driver = ''
+$smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
+if ($smi) {
+    try {
+        $line = (& nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader,nounits 2>$null | Select-Object -First 1)
+        if ($line) {
+            $p = $line -split ','
+            if ($p.Count -ge 3) {
+                $gpuName = $p[0].Trim()
+                $v = 0
+                if ([int]::TryParse($p[1].Trim(), [ref]$v)) { $vramMb = $v }
+                $driver = $p[2].Trim()
+            }
+        }
+    } catch { }
+}
+if (-not $gpuName) {
+    $c = Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'NVIDIA' } | Select-Object -First 1
+    if ($c) { $gpuName = $c.Name }
+}
+$pageFile = @(Get-CimInstance Win32_PageFileUsage -ErrorAction SilentlyContinue)
+$pageFileMb = 0
+foreach ($p in $pageFile) { $pageFileMb += [int]$p.AllocatedBaseSize }
+$hags = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -Name HwSchMode -ErrorAction SilentlyContinue).HwSchMode
+$isWin11 = [Environment]::OSVersion.Version.Build -ge 22000
+$hagsOff = ($hags -eq 1) -or ($null -eq $hags -and -not $isWin11)
+$hagsText = if ($hags -eq 2) {
+    'on'
+} elseif ($null -eq $hags -and $isWin11) {
+    'default (on in Windows 11)'
+} else {
+    'off: frame generation needs it (Settings > Display > Graphics)'
+}
+$smallRam = $ramGb -gt 0 -and $ramGb -lt 30
+$smallVram = $vramMb -gt 0 -and $vramMb -le 9000
+
+# --- 2. Les modes, et ce que ce PC peut en faire ---------------------------------------------------
+$profiles = [ordered]@{
+    '1' = [pscustomobject]@{ Label = 'PREMIER DEMARRAGE - Series S, DLSS Quality, sans frame generation, 30 fps'; SeriesS = $true;  Dlss = 'quality';     FrameGen = $false; Fps = 30;   Heavy = $false }
+    '2' = [pscustomobject]@{ Label = 'RECOMMANDE - Series S, DLSS Quality, frame generation 2x, 60 fps';            SeriesS = $true;  Dlss = 'quality';     FrameGen = $true;  Fps = 60;   Heavy = $false }
+    '3' = [pscustomobject]@{ Label = 'PLUS RAPIDE - Series S, DLSS Performance, frame generation 2x';                SeriesS = $true;  Dlss = 'performance'; FrameGen = $true;  Fps = 60;   Heavy = $false }
+    '4' = [pscustomobject]@{ Label = 'SANS PLAFOND - Series S, DLSS Quality, sans frame generation';                 SeriesS = $true;  Dlss = 'quality';     FrameGen = $false; Fps = 1000; Heavy = $false }
+    '5' = [pscustomobject]@{ Label = 'Series X 2560x1440, DLSS Performance, frame generation 2x';                    SeriesS = $false; Dlss = 'performance'; FrameGen = $true;  Fps = 60;   Heavy = $true }
+    '6' = [pscustomobject]@{ Label = 'Series X 2560x1440, DLSS Quality, frame generation 2x';                        SeriesS = $false; Dlss = 'quality';     FrameGen = $true;  Fps = 60;   Heavy = $true }
+}
+$chosen = $profiles[$Mode]
+$what = $chosen.Label
 
 # A game folder holds the executable and its data (a lone copy of the exe does not count).
 function Test-GameDir([string]$d) {
@@ -28,6 +93,9 @@ function Find-GameDir {
         $d = (Get-Content $txt -Encoding UTF8 -TotalCount 1).Trim().Trim('"')
         if (Test-GameDir $d) { return $d }
     }
+    # Le dump de ce dossier : GTA6.Xbox.v1.0.2.1 est pose a cote de VIctory-NVIDIA.
+    $sibling = Join-Path $repo '..\GTA6.Xbox.v1.0.2.1'
+    if (Test-GameDir $sibling) { return (Resolve-Path -LiteralPath $sibling).Path }
     foreach ($drive in (Get-PSDrive -PSProvider FileSystem | Where-Object { $null -ne $_.Free })) {
         $cands = @(Get-ChildItem $drive.Root -Directory -ErrorAction SilentlyContinue)
         $cands += @($cands | ForEach-Object { Get-ChildItem $_.FullName -Directory -ErrorAction SilentlyContinue })
@@ -37,45 +105,55 @@ function Find-GameDir {
 }
 
 if (-not $GameDir) { $GameDir = Find-GameDir }
-if (-not (Test-GameDir $GameDir)) {
-    Write-Host 'Game folder not found. Put its full path on the first line of game_dir.txt in this folder.'
-    exit 1
-}
-$gameExe = Join-Path $GameDir 'game_scarlett_master.exe'
-
-switch ($Mode) {
-    '1' { $opts = @{ FrameGen = $true }; $what = 'Series X 2560x1440, DLSS Quality, frame generation 2x' }
-    '2' { $opts = @{}; $what = 'Series X 2560x1440, DLSS Quality, no frame generation' }
-    '3' { $opts = @{ SeriesS = $true; FrameGen = $true }; $what = 'Series S, DLSS Quality, frame generation 2x' }
-    '4' { $opts = @{ Dlss = 'performance'; FrameGen = $true }; $what = 'Series X 2560x1440, DLSS Performance, frame generation 2x' }
-    '5' { $opts = @{ SeriesS = $true; Dlss = 'performance'; FrameGen = $true; Fps = 1000 }; $what = 'EXTREME: Series S, DLSS Performance, frame generation 2x, no cap, big pools, High priority' }
-    '6' { $opts = @{ Dlss = 'performance'; FrameGen = $true; Fps = 1000 }; $what = 'EXTREME: Series X 2560x1440, DLSS Performance, frame generation 2x, no cap, big pools, High priority' }
-}
+$gameExe = if ($GameDir) { Join-Path $GameDir 'game_scarlett_master.exe' } else { '' }
+$found = Test-GameDir $GameDir
 $sl = Join-Path $repo 'nvidia-sdk\Streamline\bin\x64'
 $victory = Join-Path $repo 'target\release\victory.exe'
-$hags = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -Name HwSchMode -ErrorAction SilentlyContinue).HwSchMode
-$isWin11 = [Environment]::OSVersion.Version.Build -ge 22000
-$hagsOff = ($hags -eq 1) -or ($null -eq $hags -and -not $isWin11)
-$hagsText = if ($hags -eq 2) {
-    'on'
-} elseif ($null -eq $hags -and $isWin11) {
-    'default (on in Windows 11)'
-} else {
-    'off: frame generation needs it (Settings > Display > Graphics)'
+
+# --- 3. Ce que le lanceur ferait, sans rien faire --------------------------------------------------
+if ($Check) {
+    Write-Host "repo:       $repo"
+    Write-Host ("CPU:        {0} threads logiques" -f $cpus)
+    Write-Host ("RAM:        {0} Go{1}" -f $ramGb, $(if ($smallRam) { ' (sous les 32 Go recommandes : fichier d''echange obligatoire)' } else { '' }))
+    Write-Host ("RAM libre:  {0} Mo{1}" -f $freeRamMb, $(if ($freeRamMb -gt 0 -and $freeRamMb -lt 1500) { ' (tres bas : ferme des applications avant de jouer)' } else { '' }))
+    Write-Host ("GPU:        {0}{1}" -f $(if ($gpuName) { $gpuName } else { 'pas de carte NVIDIA detectee' }), $(if ($driver) { " (pilote $driver)" } else { '' }))
+    Write-Host ("VRAM:       {0}{1}" -f $(if ($vramMb) { "$vramMb Mo" } else { 'inconnue' }), $(if ($smallVram) { ' (8 Go : Series S conseille, Series X 1440p hors budget)' } else { '' }))
+    Write-Host ("fichier d'echange: {0}" -f $(if ($pageFile.Count) { "$pageFileMb Mo" } else { 'AUCUN (le jeu s''arretera au chargement)' }))
+    Write-Host "jeu:        $gameExe$(if (-not $found) { ' (INTROUVABLE)' })"
+    Write-Host "mode:       $Mode - $what"
+    Write-Host "DLSS:       $(if (Test-Path (Join-Path $sl 'sl.interposer.dll')) { 'present' } else { 'pas encore (telecharge au premier demarrage)' })"
+    Write-Host "compile:    $(if (Test-Path $victory) { 'oui' } else { 'non (compile au premier demarrage)' })"
+    Write-Host "HAGS:       $hagsText"
+    if ($smallRam) {
+        Write-Host 'Reglages 16 Go : 2 ouvriers de pipelines, Series S conseille, fichier d''echange sur le SSD.'
+    }
+    if ($smallVram) {
+        Write-Host 'anti-crash: attente memoire stable (TEXTURE_NO_WAIT=0), garde de RAM libre, fichier d''echange 48 Go'
+    }
+    if ($smallRam -and $pageFileMb -lt 32768) {
+        Write-Host ("fichier d'echange: {0} Mo (49152 Mo conseilles : SET-PAGEFILE.cmd, une fois, puis redemarrage)" -f $pageFileMb)
+    }
+    exit 0
 }
 
-if ($Check) {
-    Write-Host "repo:    $repo"
-    Write-Host "game:    $gameExe"
-    Write-Host "mode:    $Mode ($what)"
-    Write-Host "DLSS:    $(if (Test-Path (Join-Path $sl 'sl.interposer.dll')) { 'present' } else { 'not yet (downloaded at first start)' })"
-    Write-Host "built:   $(if (Test-Path $victory) { 'yes' } else { 'no (built at first start)' })"
-    Write-Host "HAGS:    $hagsText"
-    exit 0
+if (-not $found) {
+    Write-Host "Dossier du jeu introuvable. Ecris son chemin complet sur la premiere ligne de game_dir.txt dans"
+    Write-Host "le dossier VIctory-NVIDIA (le dossier qui contient game_scarlett_master.exe)."
+    exit 1
+}
+
+# Modes Series X : 1440p natif sur 8 Go de VRAM ne tient pas avec la frame generation.
+if ($chosen.Heavy -and ($smallVram -or $smallRam)) {
+    Write-Host 'ATTENTION : ce mode demande ~8 Go de VRAM pour la scene 2560x1440, plus 1,5 a 2 Go pour la'
+    Write-Host 'frame generation, et depasse la RAM de ce PC. Sur une RTX 4060 8 Go / 16 Go de RAM il peut'
+    Write-Host 's''arreter au chargement ou manquer de memoire pendant le jeu. Le mode 2 (Series S) est celui'
+    Write-Host 'de ce PC.'
+    $answer = Read-Host 'Continuer quand meme ? (o/N)'
+    if ($answer -notmatch '^(o|O|y|Y)') { exit 1 }
 }
 if (Get-Process victory -ErrorAction SilentlyContinue) { Write-Host 'The game is already running. Close it first.'; exit 1 }
 
-# 2. Saves backup, verified file by file.
+# --- 4. Sauvegardes : copie et verification fichier par fichier -----------------------------------
 if (-not $NoBackup) {
     $src = Join-Path $env:LOCALAPPDATA 'victory\data\7952987A'
     if (Test-Path $src) {
@@ -96,7 +174,28 @@ if (-not $NoBackup) {
     }
 }
 
-# 3. NVIDIA's DLSS and frame generation files, once.
+# --- 5. Fichier d'echange, DLSS de NVIDIA, planification GPU ---------------------------------------
+# 16 Go de RAM : sans fichier d'echange actif, le chargement de la premiere scene epuise la memoire
+# engagee de Windows (evenement 2004) et le jeu se ferme. Le fichier d'echange releve la limite.
+if (-not $pageFile.Count) {
+    Write-Host 'ATTENTION : aucun fichier d''echange actif, et ce PC a 16 Go de RAM. Sans lui le jeu'
+    Write-Host 's''arretera au premier chargement de scene (memoire engagee de Windows epuisee).'
+    Write-Host 'Active-le une fois : sysdm.cpl > Avance > Performances (Parametres) > Avance >'
+    Write-Host 'Memoire virtuelle (Modifier) > coche "Gerer automatiquement", ou 16384 Mo sur le SSD,'
+    Write-Host 'puis redemarre Windows. Le jeu demarre quand meme si tu continues.'
+    $null = Read-Host 'Entree pour continuer, Ctrl+C pour arreter et le faire'
+} elseif ($smallRam -and $pageFileMb -lt 32768) {
+    Write-Host ("Fichier d'echange de {0} Mo : avec 16 Go de RAM et jusqu'a 22 Go de textures mappees, il en faut" -f $pageFileMb)
+    Write-Host 'plus. Lance SET-PAGEFILE.cmd en administrateur (une fois, 48 Go sur le SSD), puis redemarre Windows.'
+    Write-Host 'C''est la memoire engagee qui manque aux plantages du pilote (611 Mo de RAM libre, 96 pour cent).'
+} elseif ($pageFileMb -lt 4096) {
+    Write-Host ("Fichier d'echange de {0} Mo seulement : avec 16 Go de RAM, 8 Go ou plus evitent l'arret au chargement." -f $pageFileMb)
+}
+if ($smallRam -and $freeRamMb -gt 0 -and $freeRamMb -lt 1500) {
+    Write-Host ("ATTENTION : {0} Mo de RAM libre seulement. Ferme Chrome, Discord, le navigateur, puis relance." -f $freeRamMb)
+    Write-Host 'Sans memoire vive, Windows ne peut plus allouer les tampons d''envoi de la carte et le pilote plante.'
+    $null = Read-Host 'Entree pour continuer quand meme, Ctrl+C pour arreter'
+}
 if (-not (Test-Path (Join-Path $sl 'sl.interposer.dll'))) {
     Write-Host 'Getting NVIDIA DLSS files (about 70 MB, once) ...'
     try { & (Join-Path $PSScriptRoot 'get-nvidia-sdks.ps1') }
@@ -104,43 +203,66 @@ if (-not (Test-Path (Join-Path $sl 'sl.interposer.dll'))) {
 }
 if ($hagsOff) { Write-Host 'Hardware-accelerated GPU scheduling is off: frame generation will not work until it is on.' }
 
-# 4. Start (play-foxhound.ps1 builds target\release\victory.exe the first time).
+# --- 6. Demarrage ----------------------------------------------------------------------------------
 if (-not (Test-Path $victory)) { Write-Host 'First start: building the layer, a few minutes ...' }
 Write-Host "Starting GTA VI: $what"
 Write-Host 'In the game: F1 settings menu, F3 stats panel. Keep this window open while playing.'
 $env:VICTORY_GAME_DIR = $GameDir
 $ErrorActionPreference = 'Continue'
-# foxhound reads these but play-foxhound.ps1 does not set them: AnyXboxX's worker pools for 16/24+ logical CPUs
-# (measured on an RTX 4070 SUPER: heavy scenes +22-29 %) and Vice-Tay's placed order. GTA6_NO_TUNE=1: leave them out.
-$cpus = [Environment]::ProcessorCount
+# Pools de threads pour CE CPU : 12 threads logiques (Ryzen 5 5500). Les valeurs mesurees sur 16 et
+# 24+ threads sont ramenees a 12 pour laisser des coeurs aux threads du jeu lui-meme ; GTA6_NO_TUNE=1
+# laisse les valeurs de foxhound.
 $more = @{ VICTORY_PLACED_ORDER = '1' }
 if ($cpus -ge 24) { $more.VICTORY_THIN_THREADS = '12'; $more.VICTORY_UNDER_THREADS = '8'; $more.VICTORY_LAND_THREADS = '8' }
 elseif ($cpus -ge 16) { $more.VICTORY_THIN_THREADS = '12'; $more.VICTORY_UNDER_THREADS = '8'; $more.VICTORY_LAND_THREADS = '6' }
-# Extreme: the landing pool sat full at 8 (x6.1-6.6 of 8 in AnyXboxX's heavy scenes), one more pipeline worker.
-if (($Mode -in @('5', '6')) -and $cpus -ge 24) { $more.VICTORY_LAND_THREADS = '12'; $more.VICTORY_PIPELINE_WORKERS = '4' }
+elseif ($cpus -ge 12) { $more.VICTORY_THIN_THREADS = '6'; $more.VICTORY_UNDER_THREADS = '4'; $more.VICTORY_LAND_THREADS = '3' }
+elseif ($cpus -ge 8) { $more.VICTORY_THIN_THREADS = '4'; $more.VICTORY_UNDER_THREADS = '3'; $more.VICTORY_LAND_THREADS = '2' }
+else { $more.VICTORY_THIN_THREADS = '2'; $more.VICTORY_UNDER_THREADS = '2'; $more.VICTORY_LAND_THREADS = '1' }
+# 16 Go de RAM : deux ouvriers de compilation de pipelines au lieu de deux tiers des threads (chacun
+# garde des donnees en memoire pendant le chargement) ; c'est ce qui a permis de depasser le point de
+# plantage sur la machine de 32 Go (docs\windows-memory.md), a plus forte raison ici.
+if ($smallRam) { $more.VICTORY_PIPELINE_WORKERS = '2' }
+# 8 Go de VRAM : NE PAS baisser la ligne de la file de textures. Essai du 2026-11-28 14:35 avec un
+# budget de 6400 Mo et une ligne a 74 pour cent (4736 Mo) : la course demande ~6950 Mo de textures, la
+# file est restee 60 pour cent au-dessus de sa ligne (102 "no room, new textures wait"), les textures
+# ont ete retenues et rechargees en boucle (5 fps, textures et lumieres fausses). Les valeurs de foxhound
+# (80 pour cent avec frame generation, 86 sans) laissent la file respirer : c'est ce qui donnait 13 fps.
+# La ligne par defaut (90 pour cent) laisse encore la file au-dessus d'elle (6793 Mo pour 6339 Mo le
+# 2026-11-28 14:50 : "no room" en boucle, textures rechargees 200 fois, 82 ms de rafraichissement par
+# frame). 94 pour cent rend aux textures ce que les copies de tampons leur prennent : moins de
+# rechargements, donc moins de textures fausses et de CPU perdu.
+if ($smallVram) { $more.VICTORY_TEXTURE_ROOM_PERCENT = '94' }
 if ($env:GTA6_NO_TUNE -eq '1') { $more = @{}; Write-Host 'GTA6_NO_TUNE=1: foxhound defaults (no pool or placed-order tuning).' }
-else { Write-Host ("Tuning for {0} logical CPUs: {1}" -f $cpus, (($more.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' ')) }
+else { Write-Host ("Tuning for {0} logical CPUs, {1} GB RAM, {2} MB VRAM: {3}" -f $cpus, $ramGb, $vramMb, (($more.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' ')) }
+$opts = @{ SeriesS = $chosen.SeriesS; Dlss = $chosen.Dlss; FrameGen = $chosen.FrameGen; Fps = $chosen.Fps }
 $opts.More = $more
+# -Warm : `victory preload` construit d'avance les pipelines du jeu (le plantage est arrive sur un
+# "first bind" en pleine partie, et chaque nouveau pipeline coute 300 a 650 ms). Long, garde entre
+# les demarrages.
+if ($Warm) {
+    $opts.Preload = $true
+    Write-Host 'PRELOAD: les shaders et pipelines du jeu sont construits avant de jouer (cela peut prendre des heures, une seule fois).'
+}
 # RTX 50 cards do multi frame generation: 4x there (the layer asks the driver and gives no more than it does).
 # GTA6_FRAMEGEN_X=2..6 overrides. RTX 40 stays at 2x.
-$gpuName = (Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'NVIDIA' } | Select-Object -First 1).Name
 if ($opts.FrameGen) {
     if ($env:GTA6_FRAMEGEN_X -match '^[2-6]$') { $opts.FrameGenX = [int]$env:GTA6_FRAMEGEN_X }
     elseif ($gpuName -match 'RTX\s*50\d\d') { $opts.FrameGenX = 4 }
     $fgx = if ($opts.FrameGenX) { $opts.FrameGenX } else { 2 }
     Write-Host ('GPU: {0}; frame generation {1}x' -f $gpuName, $fgx)
 }
-if ($Mode -in @('5', '6')) {
-    # Raise the game to High priority once it is up (the submitting thread is the limit).
+# 6 coeurs : le thread qui soumet les commandes est la limite ; AboveNormal suffit a lui donner la main
+# sans affamer Windows, contrairement a High sur une machine de jeu.
+if ($cpus -lt 16) {
     $null = Start-Job -ArgumentList $repo -ScriptBlock {
         param($r)
         $end = (Get-Date).AddMinutes(15)
         while ((Get-Date) -lt $end) {
             $p = Get-Process victory -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$r*" }
-            if ($p) { $p | ForEach-Object { $_.PriorityClass = 'High' }; break }
+            if ($p) { $p | ForEach-Object { $_.PriorityClass = 'AboveNormal' }; break }
             Start-Sleep -Seconds 2
         }
     }
-    Write-Host 'Extreme: the game process goes to High priority once it starts.'
+    Write-Host "Priorite AboveNormal pour le jeu au demarrage ($cpus threads logiques)."
 }
 & (Join-Path $PSScriptRoot 'play-foxhound.ps1') -Exe $gameExe -Build release @opts

@@ -1,8 +1,10 @@
 @echo off
-rem One-click GTA VI on VIctory-NVIDIA (DLSS + frame generation). ASCII only.
+rem One-click GTA VI on VIctory-NVIDIA (DLSS + frame generation), tuned for this PC:
+rem Ryzen 5 5500 (12 threads), GeForce RTX 4060 8 GB VRAM, 16 GB RAM. ASCII only.
 rem   PLAY_FRAMEGEN.cmd          menu
 rem   PLAY_FRAMEGEN.cmd 1..6     start that mode directly
-rem   PLAY_FRAMEGEN.cmd check    only show paths and what is ready
+rem   PLAY_FRAMEGEN.cmd check    only show paths, this PC and what is ready
+rem   PLAY_FRAMEGEN.cmd warm     build the game's shaders and pipelines first (long), then mode 2
 setlocal
 set "PS1=%~dp0scripts\play-gta6-framegen.ps1"
 set "PSH=powershell"
@@ -17,20 +19,30 @@ if /i "%~1"=="check" (
   pause
   exit /b 0
 )
+if /i "%~1"=="warm" (
+  echo Preloading the game's shaders and pipelines first, once; this can take hours. Then mode 2.
+  %PSH% -NoProfile -ExecutionPolicy Bypass -File "%PS1%" -Mode 2 -Warm
+  pause
+  exit /b 0
+)
 set "PICK=%~1"
 if not "%PICK%"=="" goto :run
 
 echo ================================================
 echo   GTA VI - VIctory-NVIDIA, DLSS + frame generation
-echo   (RTX 50: frame generation 4x automatically)
+echo   Ryzen 5 5500 / RTX 4060 8 Go / 16 Go de RAM
 echo ================================================
-echo   1. Series X 1440p + DLSS Quality + frame gen   (recommended)
-echo   2. Series X 1440p + DLSS Quality, no frame gen
-echo   3. Series S + DLSS Quality + frame gen         (faster, softer)
-echo   4. Series X 1440p + DLSS Performance + frame gen
-echo   5. EXTREME Series S: DLSS Performance + frame gen + big pools + High priority
-echo   6. EXTREME Series X: 1440p DLSS Performance + frame gen + big pools + High priority
+echo   1. PREMIER DEMARRAGE: Series S + DLSS Quality, 30 fps, sans FG
+echo   2. RECOMMANDE: Series S + DLSS Quality + frame gen 2x, 60 fps
+echo   3. PLUS RAPIDE: Series S + DLSS Performance + frame gen 2x
+echo   4. SANS PLAFOND: Series S + DLSS Quality, sans frame gen
+echo   5. Series X 1440p DLSS Performance + 2x  (trop lourd: 8 Go de VRAM)
+echo   6. Series X 1440p DLSS Quality + 2x      (trop lourd: 32 Go conseilles)
 echo   Q. Quit
+echo.
+echo   Lance d'abord le 1 pour verifier que le jeu charge, puis le 2.
+echo   Anti-crash : attente memoire stable, garde RAM, fichier d'echange 48 Go (SET-PAGEFILE.cmd).
+echo   Si ca plante encore : PLAY_FRAMEGEN.cmd warm (une fois, long), puis le 2.
 echo.
 choice /c 123456Q /n /m "Choose 1-6 or Q: "
 if errorlevel 7 goto :end
