@@ -847,6 +847,36 @@ pub(crate) static HEAP_TEXTURES_FULL: AtomicU64 = AtomicU64::new(0);
 /// afterwards ("/ no longer looked at").
 const RECHECK_FRAMES: [u64; 7] = [4, 12, 40, 120, 400, 900, 1800];
 
+/// What [`RECHECK_FRAMES`] is multiplied by so that a look again comes after
+/// the same *time* whatever the frame rate: 1 at ten frames a second and more
+/// (the rate those intervals were measured at), more on a slower title.
+///
+/// The machine of this fork runs the world at 3 to 8 frames a second: 1,800
+/// frames there is four to ten minutes, and a texture the title fills after its
+/// upload kept its first bytes all that time -- wrong colours on the clothes in
+/// a cutscene, which is what the run of 2026-11-28 23:27 showed. Now the last
+/// look comes about three minutes after the upload there too, at the cost of a
+/// few more 48 KiB reads a frame. `VICTORY_RECHECK_TIME=0`: the frames as they
+/// are.
+fn recheck_scale() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("VICTORY_RECHECK_TIME").is_none_or(|v| v != "0")) {
+        return 1;
+    }
+    // (The frame and the moment of the last asking, in one word.)
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    static SCALE: AtomicU64 = AtomicU64::new(1);
+    let (frame, now) = (crate::frame::current(), crate::host::now_ms() & 0xffff_ffff);
+    let prev = LAST.swap((frame << 32) | now, Relaxed);
+    let (was_frame, was_ms) = (prev >> 32, prev & 0xffff_ffff);
+    if was_frame != 0 && frame > was_frame && now > was_ms {
+        let per_frame = (now - was_ms) / (frame - was_frame);
+        SCALE.store((per_frame / 100).clamp(1, 16), Relaxed);
+    }
+    SCALE.load(Relaxed)
+}
+
 /// Looks at uploaded textures picked by index that found the memory as it
 /// was, and that found it changed (uploaded again), since the start.
 pub(crate) static HEAP_TEXTURES_RECHECKED: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -854,6 +884,9 @@ pub(crate) static HEAP_TEXTURES_RECHECKED: [AtomicU64; 2] = [AtomicU64::new(0), 
 /// Uploads of textures already on the card made while it had no room for
 /// new ones, since the start.
 pub(crate) static HEAP_TEXTURES_REUPLOADED_FULL: AtomicU64 = AtomicU64::new(0);
+/// Textures uploaded into a free hole of a block the pool already holds, while
+/// the card had no room for more (`crate::pool::fits`).
+pub(crate) static HEAP_TEXTURES_IN_HOLE: AtomicU64 = AtomicU64::new(0);
 
 /// Whether a pass over the textures picked by index on a full card holds
 /// back the slots that need a new host copy (`VICTORY_FULL_CARD_PASS=0`:
@@ -3273,6 +3306,7 @@ impl State {
             // title paints all the time through another view of their pages
             // (all their blocks are shown at other addresses too), and each
             // was shown four frames late, over and over.
+            let scale = recheck_scale();
             let mut again_in = RECHECK_FRAMES[0];
             // What the queue knew of it when the slots due were taken, while
             // its marks say it holds the write handed out still; else (or with
@@ -3287,7 +3321,7 @@ impl State {
                     HEAP_TEXTURES_RECHECKED[0].fetch_add(1, Ordering::Relaxed);
                     outcome(slot_outcome::UNCHANGED);
                     tells.tell(index, write, match RECHECK_FRAMES.get(usize::from(looks) + 1) {
-                        Some(wait) => Told::Recheck(frame + wait, (at, len), print, looks + 1, uploaded),
+                        Some(wait) => Told::Recheck(frame + wait * scale, (at, len), print, looks + 1, uploaded),
                         // Past the chain the slot is looked at again every
                         // 1800 frames for the rest of the run: 48 KiB read per
                         // texture per three minutes at 10 fps (about a
@@ -3295,7 +3329,7 @@ impl State {
                         // the title fills late is uploaded instead of keeping
                         // its first look's bytes for ever.
                         None => Told::Recheck(
-                            frame + RECHECK_FRAMES[RECHECK_FRAMES.len() - 1],
+                            frame + RECHECK_FRAMES[RECHECK_FRAMES.len() - 1] * scale,
                             (at, len),
                             print,
                             looks,
@@ -3387,7 +3421,25 @@ impl State {
             // had its colour only in the launches that entered the world
             // under the line. `VICTORY_REUPLOAD_WHEN_FULL=0`: refused, as
             // before.
-            if !room {
+            // A hole in a block already on the card costs it nothing: a texture
+            // that fits one is uploaded although the card has no room for more.
+            // Measured on this fork's machine (2026-11-28 23:27): 1,312 MB free
+            // inside the texture blocks while 33,170 textures waited, the card
+            // being 600 MB over its budget -- and every byte of that free space
+            // was already allocated, so taking it grows nothing (`pool::fits`).
+            let in_a_hole = !room && rest(0, || crate::pool::fits(there.unwrap_or(1)));
+            if in_a_hole {
+                let n = HEAP_TEXTURES_IN_HOLE.fetch_add(1, Ordering::Relaxed) + 1;
+                if n == 1 || n.is_multiple_of(10_000) {
+                    tracing::info!(
+                        so_far = n,
+                        slot = index,
+                        bytes = there.unwrap_or(1),
+                        "a texture took a hole in a block already on the card, which grew nothing"
+                    );
+                }
+            }
+            if !room && !in_a_hole {
                 let has_its_texture = reupload_when_full()
                     && rest(1, || heap.handle(index).is_some_and(|handle| host.texture_slot_made_from(index, handle)));
                 if !has_its_texture {

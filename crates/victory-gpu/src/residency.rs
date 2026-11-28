@@ -23,6 +23,28 @@ static RETRY_UPLOAD_AT: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn allocation_error(error: &windows::core::Error) {
     if error.code() == windows::Win32::Foundation::E_OUTOFMEMORY {
         RETRY_UPLOAD_AT.fetch_max(crate::host::coarse_ms().saturating_add(500), Ordering::Relaxed);
+        // Frame generation on a card that refuses an allocation: it is the
+        // consumer that can go without the picture losing its textures, so it
+        // is given up for the run and its buffers go back to them. (A refused
+        // command allocator is how the run of 2026-11-28 23:42 ended, with
+        // frame generation on and the card over its budget.)
+        if crate::streamline::frame_generation() > 0 {
+            crate::streamline::give_up_for_room(0);
+        }
+        // Once per run, so that a card that is full says what to do about it
+        // and not only that allocations fail: the run of 2026-11-28 21:05
+        // logged 39,260 of these (`no upload buffer`) with frame generation on
+        // and the texture queue's line at 94 % of a card 850 MB over its
+        // budget, and what the player saw was textures missing.
+        static SAID: OnceLock<()> = OnceLock::new();
+        SAID.get_or_init(|| {
+            tracing::warn!(
+                frame_generation = crate::streamline::frame_generation(),
+                "the card refused an allocation (0x8007000E): it is full. Give the title room -- frame \
+                 generation off, a smaller scene (F1), or a lower texture queue line \
+                 (VICTORY_TEXTURE_ROOM_PERCENT: 94 without frame generation, 80 with)"
+            );
+        });
     }
 }
 

@@ -2078,14 +2078,52 @@ pub(crate) fn room_percent() -> u64 {
 
 /// The line [`room`] weighs the card's use against, in bytes of a budget
 /// of `budget`: `VICTORY_TEXTURE_ROOM_PERCENT`'s share of it if set, else
-/// [`line_for`] it.
+/// [`line_for`] it, less what frame generation keeps for its own buffers
+/// ([`held_for_framegen`]).
 #[cfg(windows)]
 pub(crate) fn room_line(budget: u64) -> u64 {
     static SET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *SET.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_ROOM_PERCENT").is_some()) {
+    let line = if *SET.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_ROOM_PERCENT").is_some()) {
         budget / 100 * room_percent()
     } else {
         line_for(budget)
+    };
+    let line = held_for_framegen(line, budget, crate::streamline::frame_generation());
+    // Said once, so that a run at 94 % of the budget with frame generation on
+    // shows where the rest of the card went.
+    static SAID: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    SAID.get_or_init(|| {
+        let times = crate::streamline::frame_generation();
+        if times > 0 {
+            tracing::info!(
+                times,
+                line = line >> 20,
+                budget = budget >> 20,
+                percent = format_args!("{:.1}", line as f64 * 100.0 / budget.max(1) as f64),
+                "frame generation keeps its buffers' share of the card: the texture queue's line is held below it (VICTORY_FRAMEGEN_X=0: ready but off)"
+            );
+        }
+    });
+    line
+}
+
+/// [`room_line`]'s line with frame generation's share of `budget` kept back
+/// (78 %), or nothing when nothing asks for it. Never raises a lower line.
+///
+/// 78: frame generation's buffers have to fit *while* the textures hold their
+/// own line, and on this machine (2026-11-28 23:42) the driver refused them
+/// (`DLSS Frame Generation switched … code=39`, "out of VRAM") with the line at
+/// 86 % and the card 339 MB over its budget. At 78 % of a 7,000 MB budget the
+/// textures hold about 5,460 MB weighed, which leaves 1.5 GB for frame
+/// generation's buffers, the render targets and the title's own allocations.
+/// The textures are fewer and streamed more, in exchange for frame generation
+/// actually running; [`FRAMEGEN_UNDER_PERCENT`] makes the sweep go lower still
+/// when the driver has refused once.
+#[cfg(any(windows, test))]
+fn held_for_framegen(line: u64, budget: u64, times: u64) -> u64 {
+    match times {
+        0 => line,
+        _ => line.min(budget / 100 * 78),
     }
 }
 
@@ -2535,6 +2573,85 @@ fn excess(budget: u64, used: u64, percent: u64) -> u64 {
     used.saturating_sub(budget / 100 * percent)
 }
 
+/// Frame generation asked the driver for its buffers and the driver refused
+/// them for want of room (`0x8007000E`, code 39): the sweep then lets go of
+/// idle textures until the card is under [`FRAMEGEN_UNDER_PERCENT`] of its
+/// budget, and frame generation is asked again.
+///
+/// Measured on this fork's machine (2026-11-28 23:42): the card sat 339 MB over
+/// its budget with 13,531 MB of textures sent, every asking was refused
+/// (`DLSS Frame Generation switched … code=39`), no generated frame ever came,
+/// and the queue kept 8 % of the budget under its line for it. Making room is
+/// the only way both can have their memory.
+#[cfg(windows)]
+pub(crate) fn framegen_ask_room() {
+    use std::sync::atomic::Ordering::Relaxed;
+    if !FRAMEGEN_ROOM.swap(true, Relaxed) {
+        tracing::warn!(
+            under_percent = FRAMEGEN_UNDER_PERCENT,
+            "frame generation has no room for its buffers: idle textures are let go until the card is under this much of its budget, then it is asked again"
+        );
+    }
+}
+
+/// What frame generation wants the card to be under, in percent of the budget,
+/// for its buffers: 78, and never under 60 (the textures' own line is 86 or 94,
+/// so the two cannot both be satisfied for long: the sweep cuts into the
+/// textures).
+#[cfg(windows)]
+const FRAMEGEN_UNDER_PERCENT: u64 = 74;
+
+/// Set by [`framegen_ask_room`], cleared once frame generation's buffers are in
+/// (`crate::streamline`).
+#[cfg(windows)]
+static FRAMEGEN_ROOM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Frame generation has its buffers: the sweep goes back to its own lines.
+#[cfg(windows)]
+pub(crate) fn framegen_has_room() {
+    FRAMEGEN_ROOM.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// By how much the card may be over its budget with frame generation on before
+/// it is given up (`VICTORY_FRAMEGEN_OVER_MB`, 256, 0 to 2048), and for how
+/// long that has to last (3 seconds: a spike at a scene change is not enough).
+#[cfg(windows)]
+fn framegen_over_mb() -> u64 {
+    static MB: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MB.get_or_init(|| {
+        std::env::var("VICTORY_FRAMEGEN_OVER_MB")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(256)
+            .min(2048)
+    })
+}
+#[cfg(windows)]
+const FRAMEGEN_OVER_MS: u64 = 3_000;
+
+/// Since when the card has been over its budget by [`framegen_over_mb`] with
+/// frame generation on (0: it is not), in [`crate::host::now_ms`] milliseconds.
+#[cfg(windows)]
+static FRAMEGEN_OVER_SINCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether frame generation should be given up: it is asked for (`times`), and
+/// the card has stayed over its budget by more than [`framegen_over_mb`] for
+/// [`FRAMEGEN_OVER_MS`] milliseconds.
+#[cfg(windows)]
+fn framegen_over_budget(budget: u64, used: u64, now_ms: u64, times: u64) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    if times == 0 || used <= budget.saturating_add(framegen_over_mb() << 20) {
+        FRAMEGEN_OVER_SINCE.store(0, Relaxed);
+        return false;
+    }
+    let since = FRAMEGEN_OVER_SINCE.load(Relaxed);
+    if since == 0 {
+        FRAMEGEN_OVER_SINCE.store(now_ms.max(1), Relaxed);
+        return false;
+    }
+    now_ms.saturating_sub(since) >= FRAMEGEN_OVER_MS
+}
+
 /// What a [`slot_evict`] pass does, with the card's `used` bytes of
 /// `budget`: whether eviction is on from here (`evicting`: it was on after
 /// the last pass) and how many bytes to let go now. It starts once the card
@@ -2613,6 +2730,15 @@ fn slot_evict(video: Option<[u64; 4]>, idle_ms: u64, frames: u64) {
         std::sync::Mutex::new(std::collections::VecDeque::new());
     let now_ms = crate::host::now_ms();
     let frame = crate::frame::current();
+    // Frame generation on a card the textures already fill: over its budget by
+    // more than the margin for three seconds, it is given up for the run
+    // (`crate::streamline::give_up_for_room`), so the textures get its share
+    // back instead of the run ending with `0x8007000E` (2026-11-28 23:42:
+    // 7,350 MB for 7,011; 2026-11-29 00:02: 7,892 for 6,874, then the run
+    // stopped).
+    if framegen_over_budget(budget, used, now_ms, crate::streamline::frame_generation()) {
+        crate::streamline::give_up_for_room(used.saturating_sub(budget) >> 20);
+    }
     let cutoff = {
         let mut ring = RING.lock().unwrap_or_else(|e| e.into_inner());
         // (At most a point a second: the sweep runs at every submission.)
@@ -2625,6 +2751,16 @@ fn slot_evict(video: Option<[u64; 4]>, idle_ms: u64, frames: u64) {
         frame_at(&ring, now_ms.saturating_sub(idle_ms))
     };
     static EVICTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    // Frame generation asked the driver for its buffers and was refused for
+    // want of room ([`framegen_ask_room`]): the sweep then lets textures go
+    // until the card is under [`FRAMEGEN_UNDER_PERCENT`] of its budget, so that
+    // the next asking fits. Textures the title draws again are made again from
+    // its memory (`crate::descriptor::evict_slots`).
+    let (high, low, cap) = if FRAMEGEN_ROOM.load(Relaxed) {
+        (100, FRAMEGEN_UNDER_PERCENT, cap.max(1024 << 20))
+    } else {
+        (high, low, cap)
+    };
     let (on, need) = slot_plan(EVICTING.load(Relaxed), budget, used, high, low, cap);
     EVICTING.store(on, Relaxed);
     SLOT_STATE[0].store(u64::from(on), Relaxed);
@@ -5247,6 +5383,22 @@ float4 lit() : SV_Target { return 1.0; }
         // 6 GB: 90 % (768 MiB would be more than a tenth).
         assert_eq!(line_for(6_000 * MIB), 6_000 * MIB / 100 * 90);
         assert_eq!(line_for(0), 0);
+    }
+
+    /// Frame generation keeps its share of the budget's line: 78 % when it is
+    /// asked for, whatever it asked for itself.
+    #[test]
+    fn frame_generation_holds_back_its_share_of_the_line() {
+        const MIB: u64 = 1 << 20;
+        let budget = 7_000 * MIB;
+        // 94 % of the budget asked: frame generation takes the line to 78 %.
+        assert_eq!(held_for_framegen(6_580 * MIB, budget, 2), 5_460 * MIB);
+        assert_eq!(held_for_framegen(6_580 * MIB, budget, 4), 5_460 * MIB);
+        // Ready but off: the same.
+        assert_eq!(held_for_framegen(6_580 * MIB, budget, 1), 5_460 * MIB);
+        // Nothing asked: as it was, and a lower line is never raised.
+        assert_eq!(held_for_framegen(6_580 * MIB, budget, 0), 6_580 * MIB);
+        assert_eq!(held_for_framegen(5_000 * MIB, budget, 2), 5_000 * MIB);
     }
 
     /// The room kept for the title's own allocations: 256 MiB unless the

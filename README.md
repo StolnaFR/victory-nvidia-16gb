@@ -31,7 +31,8 @@ profils adaptés à cette machine, des garde-fous mémoire, et il documente ce q
 ### Réglages appliqués automatiquement (carte ≤ 9 Go de VRAM)
 
 - `VICTORY_TEXTURE_ROOM_PERCENT=94` — la file de textures garde ses textures résidentes au lieu de
-  les recharger en boucle (voir « Ce qui a été mesuré »).
+  les recharger en boucle (voir « Ce qui a été mesuré »). Le moteur ne garde que 78 % du budget tant
+  que la frame generation tourne, et rend ces 22 % dès qu'elle est coupée ou abandonnée.
 - `VICTORY_PIPELINE_WORKERS=2` — deux ouvriers de compilation de pipelines au lieu de deux tiers des
   threads : chacun garde des données en mémoire pendant le chargement.
 - Pools de threads ramenés à 12 threads logiques : `VICTORY_THIN_THREADS=6`, `VICTORY_UNDER_THREADS=4`,
@@ -107,13 +108,47 @@ machine.
 
 ## Ce qui a été mesuré (et pourquoi ces réglages)
 
-- **Ligne de textures à 94 %.** À 90 % (défaut), la file restait au-dessus de sa ligne :
+- **Ligne de textures à 94 % — mais seulement sans frame generation.** À 90 % (défaut), la file restait au-dessus de sa ligne :
   6 793 Mo pour une ligne à 6 339 Mo, `no room, new textures wait` en boucle, 200 rechargements de
   texture et 82 ms de rafraîchissement par frame. À 94 %, les textures restent résidentes : moins de
   rechargements, donc moins de textures fausses et de CPU perdu.
 - **Ne pas baisser le budget VRAM.** Un essai à `VICTORY_VRAM_BUDGET_MB=6400` avec une ligne à 74 %
   (4 736 Mo) a donné l'effet inverse : la scène demandait ~6 950 Mo, la file est restée 60 %
   au-dessus de sa ligne, et le jeu est tombé à 5 fps avec des textures et des lumières fausses.
+
+- **94 % avec la frame generation, c'est ce qui cassait les textures (corrigé le 2026-11-28 au soir).**
+  Le lanceur de ce fork imposait la ligne à 94 % dans tous les modes, y compris les modes 2, 3, 5 et 6
+  qui ont la frame generation : il écrasait la réserve de 20 % que `scripts/play-foxhound.ps1` (et
+  l'upstream) laisse à la frame generation pour ses tampons. Mesure du journal de 21:05–21:15 (mode 3,
+  frame gen 2x, scène 960x540, sortie 1920x1080, ligne à 94 %) :
+
+  | | |
+  |---|---|
+  | carte en service | **7 879 Mo pour un budget de 7 027 Mo** |
+  | `no upload buffer` (`0x8007000E`) | **39 260** |
+  | textures en attente | 31 848 |
+  | slots « passed over unmapped » | 41 379 |
+  | file de textures | ~6 000 Mo alloués, dont 1 200 Mo libres mais fragmentés |
+
+  Autrement dit la carte était 850 Mo au-dessus de son budget : chaque tampon d'envoi refusé est une
+  texture qui n'arrive pas, et chaque texture « passed over unmapped » est une surface qui perd la
+  sienne. Le journal le dit aussi en clair : `no room, new textures wait` 516 fois sur la session.
+  La correction est double : le lanceur passe 86 quand la frame generation est demandée (94 sinon), et
+  le moteur, lui, ne laisse plus la ligne dépasser 86 % du budget quand `VICTORY_FRAMEGEN` (ou
+  `VICTORY_FSR_FRAMEGEN`) est à 1 — quel que soit le lanceur, avec une ligne dans le journal au
+  démarrage.
+
+  **86 et non 80** (mesure du même soir à 22:37, même mode avec la ligne à 80 %) : plus un seul refus
+  d'allocation (`no upload buffer` : **0** au lieu de 39 260) et la carte sous son budget (5 732 Mo
+  pour 6 579), mais la file refusée en permanence (6 953 Mo pesés contre une ligne de 5 263 Mo),
+  **25 655 textures en attente**, 1 871 Mo envoyés au lieu de 4 460, et le jeu a planté dans son
+  propre code après une minute et demie (`écriture à l'adresse 0`, plus rien à charger pour les
+  draws). 86 % est le milieu des deux mesures : la carte reste sous son budget et la file se remplit.
+
+  Sur cette machine, la frame generation ne rend de toute façon presque rien : le facteur limitant
+  est le CPU (2,8 à 7,6 fps dans ces deux sessions, et Streamline signale « Frame rate over 100 ms »
+  à chaque image). Les modes 1 et 4, sans frame generation, rendent la réserve entière aux textures
+  (ligne à 94 %) et sont la voie à essayer en premier si ça plante encore.
 - **Fichier d'échange.** Aux plantages, Windows avait ~611 Mo de RAM libre et 96 % de mémoire
   engagée utilisée : les tampons d'envoi ne pouvaient plus être alloués (`0x8007000E`), puis le
   pilote fautait. C'est ce que règlent les 48 Go.
@@ -133,6 +168,172 @@ jeu :
 unhandled exception 0xc0000005 at nvwgf2umx.dll+0x332113 (read 0x36)
 unhandled exception 0xc0000005 at nvwgf2umx.dll+0x1a3084 (read 0xc)
 ```
+
+### 2026-11-28 23:03 — plus de plantage, mais les textures encore par défaut
+
+La partie tient 7 minutes sans planter (la frame generation est abandonnée dès qu'elle ne peut pas
+sulvre), mais les défauts visuels sont ceux d'avant : textures absentes, écrans noirs, clignotement.
+Le journal dit pourquoi, en trois chiffres :
+
+| | |
+|---|---|
+| carte | **7 721 Mo pour un budget de 6 983 Mo** — 738 Mo au-dessus |
+| allocations refusées (`0x8007000E`) | **6 504** tampons d'envoi, **2 091 tampons *partagés***, 704 vues UAV, 61 relectures |
+| file de textures | 4 069 Mo envoyées, **32 313 en attente**, 51 832 slots passés (mémoire démontée) |
+
+Les tampons **partagés** sont le chemin de l'affichage : quand ils sont refusés, l'image manque, d'où
+les écrans noirs et le clignotement — ce ne sont pas deux bugs mais un seul, la carte pleine.
+
+**Essayé puis écarté (2026-11-28 23:20)** : `VICTORY_LEVELS_ON_DEMAND=1` sur une carte de 9 Go ou
+moins. Une texture que le titre remplit ne prend alors sur la carte que les niveaux de mip
+qu'il tient vraiment. Mesure de l'upstream (`docs/README-fxceless.md`) : **3,1 Go de la carte non
+alloués** pour des niveaux que le titre ne tient pas, sans perte de périphérique ; le même document
+chiffre 2,2 à 3,0 Go des copies en niveaux non tenus. Sur une carte qui n'a que ~4 Go pour les
+textures, cela change tout : la file n'est plus refusée, donc les textures arrivent, et les tampons
+partagés de l'affichage ne sont plus refusés. Le moteur a besoin du niveau 2 des ressources en tuiles
+(la RTX 4060 l'a, `tier=4`). Les chiffres sont là : la carte est redescendue à **6 290 Mo (sous le
+budget)** et les refus d'allocation sont passés de 6 504 à **zéro**. Mais le rendu est cassé : la
+prison est ressortie **toute noire**, couleurs fausses — le titre échantillonne des niveaux que la
+carte n'a pas reçus, et ceux-là se lisent comme des zéros (`crates/victory-gpu/src/tiles.rs`, « a
+shader must not reach a level without memory (it reads zeros: a black texture) »). Les niveaux à la
+demande sont donc **remis à 0** dans les deux lanceurs : mieux vaut des textures manquantes par
+endroits que des surfaces noires partout.
+
+### Ce qui remplace les niveaux à la demande : moins de tampons du titre sur la carte
+
+Mesure du 23:03 : `the card's memory: 3739 copies 989 MB` — près de 1 Go de **copies de tampons du
+titre** sur la carte, pour des tampons de 64 Ko et plus. Le lanceur demande maintenant
+`VICTORY_CARD_BUFFERS_MIN_KB=1024` : seuls les tampons de 1 Mo et plus y sont copiés, le reste est lu
+dans la mémoire du PC par le bus. C'est le deuxième réglage de l'option `fast`, mesuré par l'upstream
+(420-450 ms de préparation ramenés à 240-350) : ~0,5 Go de VRAM rendus à la file de textures, et
+aucune différence à l'image. `GTA6_NO_BUFFERS=1` garde les 64 Ko.
+
+### 2026-11-28 23:27 — les trous dans les blocs de textures
+
+Après le retrait des niveaux à la demande, la carte reste à **7 601 Mo pour un budget de 7 006** et le
+journal dénombre encore 4 445 tampons d'envoi, 3 337 tampons partagés, 262 vues UAV et 127 relectures
+refusés, plus **100 × `DLSS: the upscaling was not recorded: slEvaluateFeature: warning: out of VRAM
+(39)`** — c'est le scintillement : quand DLSS ne peut pas enregistrer son upscale, l'image saute.
+Mais la même ligne dit autre chose, et c'est le vrai gisement :
+
+```
+the texture queue's room: 7 601 MB in use - 1 312 MB free in texture blocks + ...
+33 170 textures waiting
+```
+
+**1 312 Mo libres à l'intérieur des blocs de textures** pendant que 33 170 textures attendent. Cette
+mémoire est déjà allouée sur la carte : la prendre ne coûte pas un octet de plus. La file la refusait
+quand même, parce que son test de place (`resource::room`) compare une somme pondérée à sa ligne, sans
+regarder si un trou assez grand existe. **Corrigé dans le moteur le 2026-11-28 (soir)** :
+`pool::fits` dit si la texture tient dans un trou d'un bloc déjà tenu (32 Mo au plus, au-delà une
+texture est une allocation à elle), et `draw.rs` l'essaie avant de retenir une texture faute de place.
+Le journal compte ces envois (`a texture took a hole in a block already on the card, which grew
+nothing`).
+
+Deuxième correction du même soir, pour les **couleurs fausses** (les vêtements de la cinématique) :
+les relectures d'une texture après son envoi étaient comptées en images (4, 12, 40, 120, 400, 900,
+1 800), ce qui vaut trois minutes à 10 images par seconde mais **six à dix minutes à 5** — le temps
+que garde une texture remplie tard ses premiers octets. `recheck_scale` multiplie ces intervalles par
+la lenteur du titre, pour que la dernière relecture arrive au même moment réel quelle que soit la
+cadence (`VICTORY_RECHECK_TIME=0` : les images, comme avant).
+
+### 2026-11-29 00:02 — la frame generation est acceptée, puis coupée par notre propre garde
+
+Avec la ligne à 78 %, le pilote **accepte** enfin la frame generation :
+
+```
+INFO victory_gpu::streamline: DLSS Frame Generation switched frame=2369 on=true times=2 code=0 result=
+```
+
+puis, soixante présents plus tard, elle est **retirée par notre garde** (celle du 22:50, qui abandonnait
+la frame generation quand le titre ne tenait pas 10 images par seconde) :
+
+```
+WARN victory_gpu::streamline: frame generation given up for the run: the title presents slower than this...
+INFO victory_gpu::streamline: DLSS Frame Generation switched frame=2429 on=false times=2 code=0 result="ok"
+```
+
+**Retirée** : elle contredisait exactement ce que ce fork veut. Reste la vraie limite, qui n'est pas un
+réglage : DLSS Frame Generation ne peut rien générer quand une image dépasse 100 ms. Les sessions de ce
+soir rendent 5,7 à 7,5 images par seconde (176 à 133 ms par image), le journal compte **571
+`Frame rate over 100.00ms, reseting frame timer`**, et **`0 frames shown by it` dans les huit sessions
+de la soirée** : la frame generation n'a jamais affiché une seule image sur cette machine. Pour qu'elle
+en affiche, il faut passer sous 100 ms par image, soit ~10 images par seconde : `PLAY_FRAMEGEN.exe
+fast` (`VICTORY_LATE_WAIT=3` + copies de tampons à partir de 1 Mo, mesurés par l'upstream à 420-450 ms
+ramenés à 240-350) est le levier pour y arriver.
+
+### 2026-11-28 23:55 — faire de la place à la frame generation
+
+La frame generation n'a jamais tourné : `DLSS Frame Generation switched … code=39`, où 39 veut dire
+« out of VRAM ». Deux corrections pour qu'elle ait sa place, au prix de textures moins résidentes :
+
+1. **La ligne de textures suit la frame generation** : `VICTORY_TEXTURE_ROOM_PERCENT=78` quand elle
+   est demandée (94 sinon). Les tampons de la frame generation (~1,5 Go avec les cibles et les
+   allocations du titre) tiennent alors sur la carte *pendant* que les textures tiennent la leur. À
+   86 % la carte était 339 Mo au-dessus de son budget et le pilote refusait.
+2. **Le moteur fait la place lui-même quand le pilote refuse** (`resource::framegen_ask_room`) : au
+   lieu d'abandonner la frame generation pour la partie, la passe de récupération
+   (`resource::slot_evict`) laisse partir les textures que le titre ne dessine plus jusqu'à ce que la
+   carte repasse sous `FRAMEGEN_UNDER_PERCENT` (74 % du budget, 1 Go par passe), puis la frame
+   generation est redemandée 40 présents plus tard (`streamline`). Journal :
+   `frame generation has no room for its buffers: idle textures are let go until the card is under
+   this much of its budget, then it is asked again`.
+
+Le prix est réel et à connaître : à 78 % la file garde environ 5,5 Go de textures au lieu de 6,5, donc
+davantage de streaming et des textures qui peuvent manquer dans les lieux les plus denses. C'est le
+choix « frame generation » ; les modes 1 et 4 font le choix inverse.
+
+### 2026-11-28 23:42 — les trous marchent, la frame generation ne tient pas, il manque 339 Mo
+
+Les textures vont bien mieux (« la prison, la cinématique avant la prison » : correctes) : le journal
+compte **810 000 textures envoyées dans un trou** d'un bloc déjà tenu, et **13 531 Mo** de textures
+envoyées depuis le début, contre 3 805 Mo avant. La partie tient plus longtemps, puis :
+
+```
+ERROR victory_gpu::host: a host state prelude did not record (0x8007000E)
+```
+
+D3D12 refuse un **allocateur de commandes** : la carte était à **7 350 Mo pour 7 011** — 339 Mo de
+trop. Deux choses la remplissaient pour rien :
+
+1. **`the card's memory: 83 copies 737 MB`** — 83 copies de tampons du titre, de 1 Mo et plus, qui
+   prennent 737 Mo de la carte. Le lanceur plafonne maintenant `VICTORY_CARD_BUFFERS_MB=384` : ~350 Mo
+   rendus à la file, pour 1 à 3 Mo par frame de trafic PCIe en plus (le journal donne ce chiffre).
+2. **La frame generation demandait sa place et ne l'avait pas** : `DLSS Frame Generation switched …
+   code=39 result=` — 39 est « out of VRAM ». Elle restait donc « on » sans jamais générer une image,
+   en gardant 8 % du budget sous la ligne de la file pour rien (560 Mo). Le moteur l'abandonne
+   maintenant pour la partie quand le pilote répond 39, et la ligne de la file revient à 94 %.
+
+Autrement dit, sur cette carte, **mode 3 (frame generation 2x) ne peut pas fonctionner** avec cette
+scène : il lui faudrait ~1 Go de tampons que la carte n'a pas. Les modes 1 et 4 la laissent de côté et
+donnent ces 560 Mo aux textures.
+
+### 2026-11-28 22:50 — le même offset revient, avec la frame generation
+
+Après la correction de la ligne de textures (86 %), la partie a tenu 8 minutes et 8 369 images, à
+3 à 8 fps, puis le même `nvwgf2umx.dll+0x332113 (read 0x36)`, **juste après l'une des rares créations
+de pipeline en jeu**, avec 1,4 Go de RAM libre sur 16. La carte, elle, était sous son budget
+(6 169 Mo pour 6 992) et aucune allocation n'a été refusée. Le journal dit aussi, image après image :
+
+- `dlfgPresent.cpp:1323 [presentCommon] Frame rate over 100.00ms, reseting frame timer` — **571
+  fois** : à cette cadence Streamline jette son minuteur et aucune image générée n'arrive à l'écran ;
+- `commonInterface.h:256 [getTaggedResource] Failed to find global tag 'kBufferTypeDepth' /
+  'kBufferTypeMotionVectors'` — 20 erreurs : des présents de frame generation sans les textures
+  qu'elle exige.
+
+`nvwgf2umx` est le pilote, et c'est là que vivent NGX et la frame generation DLSS. **Corrigé dans le
+moteur le 2026-11-28 (soir)** : frame generation abandonnée pour la partie quand le titre ne tient pas
+10 images par seconde (`give_up_framegen_if_slow` : `VICTORY_FRAMEGEN_SLOW_MS` = 100 ms sur
+`VICTORY_FRAMEGEN_SLOW_PRESENTS` = 60 présents ; 0 pour ne jamais l'abandonner), avec un
+avertissement dans le journal ; la ligne de la file de textures remonte alors d'elle-même de 86 à
+94 % puisque la frame generation ne garde plus sa part. Le menu F1 la rallume quand on veut.
+
+Ce qui reste à essayer si ce plantage revient au même offset, dans cet ordre :
+
+1. `PLAY_FRAMEGEN.exe` → **W** (préconstruire les pipelines une fois, long) : le plantage arrive
+   après une création de pipeline en jeu, et le prélude n'en fait plus aucune ;
+2. modes **1** ou **4** (sans frame generation du tout, NGX hors du chemin) ;
+3. réinstallation propre du pilote (DDU) et autre version, comme plus bas.
 
 Les deux sont arrivés juste après la création d'un pipeline, avec la carte pleine et la RAM du PC
 saturée. Mitigations, dans cet ordre : fichier d'échange de 48 Go, `warm` pour ne plus créer de
@@ -220,6 +421,71 @@ dès leur création) : le moteur refait des blocs d'avance, comme l'upstream.
 Si des textures manquent encore dehors, c'est la place et pas un bug : baisser la scène (F1) ou
 fermer ce qui prend de la VRAM (navigateur, Discord) rend plus que de monter la ligne. Et si le
 plantage ne revient pas, `VICTORY_CARD_ROOM_FOR_BUFFERS_MB=128` rend la moitié de la réserve.
+
+### 2026-11-29 00:35 — la frame generation marche enfin, et le plafond est atteint
+
+Session de 00:17 (mode 3, prison) : **la frame generation produit des images** —
+
+```
+DLSS Frame Generation: 8 presents with it on, 0 off, 8 frames shown by it
+```
+
+mais **8 images pour 8 présents** : Streamline génère au mieux une image par présent quand une frame
+tient sous 100 ms, et ici elle en tient 145 (6,9 fps). La frame generation accompagnait donc les
+présents sans en ajouter. Le reste de la frame : 108,9 ms de préparation sur le thread qui soumet,
+45,5 ms de copie de retour pour 6,2 Mo, 13,2 ms de carte.
+
+**Le plafond de cette machine est là, et il est documenté** : 30 images par seconde demandent 33 ms par
+frame, il en faut 145, et le travail est la traduction de ~40 000 appels de liste par frame. Aucun
+réglage du lanceur ne divise ce coût par quatre ; l'upstream lui-même annonce 6 à 13 fps sur ce titre.
+
+### 2026-11-29 — la frame generation rend sa place quand elle ne tient pas
+
+Le mode 3 (frame generation 2x) tenait 1,5 Go de la carte réservés à la frame generation même
+quand celle-ci était refusée ou coupée : la file de textures s'arrêtait à 78 % du budget et le jeu
+tournait à 6,9–7,3 fps au lieu de 8,7–10, sans qu'une seule image soit générée. Et la carte restait
+au-dessus de son budget avec la frame generation sur elle (7 892 Mo pour 6 874 au journal du
+00:02) : c'est ce qui termine une partie en `0x8007000E`.
+
+Le moteur coupe maintenant la frame generation pour la partie, et rend ses 22 % aux textures, dès
+que :
+
+- une allocation est refusée (`0x8007000E`) alors qu'elle est allumée (`streamline::give_up_for_room`) ;
+- la carte est restée plus de 3 secondes à plus de 256 Mo au-dessus de son budget avec elle
+  (`VICTORY_FRAMEGEN_OVER_MB`, 0 à 2048). Journal : `frame generation is given up for the run ...`.
+
+Elle est redemandée si on la rallume dans le menu F1. Le lanceur demande 94 % dans tous les modes ;
+le moteur ne garde 78 % que tant que la frame generation tourne réellement, et les rend dès qu'elle
+est coupée.
+
+**Ce qui ne se règle pas** : DLSS Frame Generation ne peut pas inventer d'image quand une frame
+dépasse 100 ms. À 6,9–7,3 fps (136–145 ms), elle accompagne les présents sans en ajouter
+(`8 presents with it on, 8 frames shown`). Pour la voir doubler, il faut passer sous 100 ms par
+image, ce qui n'est pas atteignable sur ce CPU avec cette scène : les modes 1 et 4 (sans frame
+generation, 94 % de textures) restent les plus rapides et les plus stables.
+
+`PLAY_FRAMEGEN.exe fast` n'est plus « LATE_WAIT + copies » (devenus le défaut) : il donne maintenant
+**8 threads de traduction** au lieu de 6, 5 de fond, 3 de dépose, et 8 ms par frame pour les textures —
+le seul essai qui reste sur ce CPU, à mesurer dans le journal (`list calls translated … ms`).
+
+### 2026-11-29 00:30 — le levier CPU mesuré passe en défaut
+
+`VICTORY_LATE_WAIT=3` (les écritures des vols faites en bas de pipe) n'est plus l'option `fast` mais le
+défaut sur une carte de 9 Go ou moins : c'est le seul levier mesuré sur la préparation d'une frame
+(420-450 ms ramenés à 240-350 ms par l'upstream). Le journal de 00:02 dit où passe le temps sur cette
+machine, à 7,3 fps (136,5 ms par frame) :
+
+| | |
+|---|---|
+| thread qui soumet | **124 ms**, dont 38,8 ms de snapshots des plages que les shaders peuvent écrire, 45 à 52 ms dans les étapes des listes, 10,4 ms de copies |
+| copies de retour | **58,6 ms** pour 12,3 Mo (le port PCIe) |
+| carte | 3,2 ms — elle ne travaille presque pas |
+| appels de liste traduits | 38 676 par frame, **540 ms** tous threads confondus |
+
+Une frame de 30-40 images par seconde demanderait 25 à 33 ms ; il en faut 136. La frame generation
+2x n'y changerait rien non plus : elle double l'affichage au mieux, et seulement à partir de 10 images
+par seconde de base (aucune frame sous 100 ms). Le plafond réaliste de cette machine reste 6 à 13
+images par seconde, comme le mesure l'upstream.
 
 ## Viser plus d'images par seconde
 

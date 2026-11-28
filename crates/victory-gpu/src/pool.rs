@@ -173,6 +173,11 @@ impl Ranges {
     fn whole(&self, size: u64) -> bool {
         self.0.get(&0) == Some(&size)
     }
+
+    /// The largest free range.
+    fn largest(&self) -> u64 {
+        self.0.values().copied().max().unwrap_or(0)
+    }
 }
 
 /// A part of a block.
@@ -400,6 +405,27 @@ fn lock<T>(m: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
 
 /// Bytes of the pieces textures hold now.
 static HELD: AtomicU64 = AtomicU64::new(0);
+
+/// Whether a texture of `bytes` fits in the free ranges of the blocks the pool
+/// holds now, so that uploading it asks nothing more of the card: the memory is
+/// already allocated and a hole in it costs nothing (`crate::resource::room`
+/// asks this before holding a texture back for want of room).
+///
+/// Measured on this fork's machine (2026-11-28 23:27): 1,312 MB free in the
+/// texture blocks while 33,170 textures waited for room, because the card was
+/// 600 MB over its budget on paper -- but that free byte is inside blocks
+/// already on the card, so taking it grows nothing. Bigger than half a block
+/// (a piece is not pooled above that, [`take_ripe`]) it is not offered: such a
+/// texture would be an allocation of its own and grow the card's use.
+pub(crate) fn fits(bytes: u64) -> bool {
+    if !on() || bytes == 0 || bytes > BLOCK / 2 {
+        return false;
+    }
+    let mut pool = lock(&TEXTURES);
+    let now = now();
+    pool.rested(now);
+    pool.blocks.iter().flatten().any(|b| b.free.largest() >= bytes)
+}
 
 /// Bytes of the texture blocks no texture holds: the card's memory in use
 /// by us that new textures take first.

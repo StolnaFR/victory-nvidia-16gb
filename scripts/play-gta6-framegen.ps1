@@ -1,4 +1,4 @@
-# Lancier GTA VI sur trustno1-coder/VIctory-NVIDIA (base foxhound), adapte au PC de ce dossier :
+﻿# Lancier GTA VI sur trustno1-coder/VIctory-NVIDIA (base foxhound), adapte au PC de ce dossier :
 # Ryzen 5 5500 (6 coeurs / 12 threads), GeForce RTX 4060 8 Go de VRAM, 16 Go de RAM.
 # PLAY_FRAMEGEN.cmd lance ce fichier. Ce qu'il fait, dans l'ordre :
 #   1. lit ce PC (coeurs logiques, RAM, carte, VRAM, pilote) et en deduit les pools de threads,
@@ -24,7 +24,10 @@ param(
     [switch]$Warm,
     [switch]$LowRes,
     [switch]$Fast,
-    [switch]$Safe
+    [switch]$Safe,
+    # Moins surexpose : lowres + un seul rebond + estimation de lumiere reduite (0.6).
+    # Corrige les interieurs blanchis sans eteindre la lumiere de remplacement.
+    [switch]$Dim
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
@@ -135,9 +138,18 @@ if ($Check) {
         $room = if ($env:VICTORY_TEXTURE_ROOM_PERCENT) {
             "$($env:VICTORY_TEXTURE_ROOM_PERCENT) (VICTORY_TEXTURE_ROOM_PERCENT, environnement)"
         } else {
-            '94 (reglage de ce fork, pour 8 Go de VRAM)'
+            '94 (le moteur garde 78 % tant que la frame generation tourne, et rend ces 22 % des qu''elle est coupee)'
         }
         Write-Host ("textures:   file a {0} % du budget de la carte" -f $room)
+        $tiles = if ($env:VICTORY_LEVELS_ON_DEMAND -eq '1') {
+            'NIVEAUX A LA DEMANDE ACTIVES : ~3 Go de gagne mais des textures noires (VICTORY_LEVELS_ON_DEMAND=1)'
+        } else {
+            'non (les textures gardent tous leurs niveaux : pas de texture noire)'
+        }
+        Write-Host ("niveaux:    {0}" -f $tiles)
+        $buffers = if ($env:GTA6_NO_BUFFERS -eq '1') { '64 Ko (GTA6_NO_BUFFERS=1)' } elseif ($env:VICTORY_CARD_BUFFERS_MIN_KB) { "$($env:VICTORY_CARD_BUFFERS_MIN_KB) Ko (environnement)" } else { '1024 Ko : ~0,5 Go de VRAM rendu a la file de textures' }
+        $cap = if ($env:GTA6_NO_BUFFERS -eq '1') { '' } elseif ($env:VICTORY_CARD_BUFFERS_MB) { ", total $($env:VICTORY_CARD_BUFFERS_MB) Mo (environnement)" } else { ', total 384 Mo (737 Mo mesures le 28/11 : ~350 Mo rendus)' }
+        Write-Host ("tampons:    copies sur la carte a partir de {0}{1}" -f $buffers, $cap)
         $pic = '720 (defaut du profil)'
         $savedFile = Join-Path $repo 'victory-settings.txt'
         if (Test-Path $savedFile) {
@@ -261,7 +273,50 @@ if ($smallRam) { $more.VICTORY_PIPELINE_WORKERS = '2' }
 # demandent aucune place : a 94 % sans cette reserve, D3D12 a refuse des tampons de 4 Mo et de 32 Ko,
 # puis le peripherique a ete retire (0x887A0005). 94 % vaut donc maintenant ~91 % pour les textures.
 # VICTORY_CARD_ROOM_FOR_BUFFERS_MB=0 enleve la reserve (ancien comportement), =512 l'augmente.
-if ($smallVram -and -not $env:VICTORY_TEXTURE_ROOM_PERCENT) { $more.VICTORY_TEXTURE_ROOM_PERCENT = '94' }
+# La frame generation (Streamline) prend 1,5 a 2 Go de la carte pour ses tampons (vecteurs de flux,
+# image precedente, file de presents). C'est le MOTEUR qui s'en charge : tant qu'elle est demandee,
+# `resource::held_for_framegen` tient la ligne de la file a 78 % du budget (mesure du 2026-11-28
+# 23:42 : a 86 % la carte etait 339 Mo au-dessus et le pilote refusait ses tampons), et des qu'elle
+# est coupee -- refus du pilote, allocation refusee, ou carte restee au-dessus de son budget
+# (`streamline::give_up_for_room`) -- la ligne revient a 94 % et les textures reprennent ses 22 %.
+# Le lanceur demande donc 94 dans tous les cas. Mesures des 21:05 et 22:37 : a 94 % sans cette garde
+# la carte etait 850 Mo au-dessus (39 260 refus d'allocation, textures manquantes) ; a 80 % la file
+# etait refusee toute la partie (25 655 textures en attente). 78 % laisse la frame generation
+# s'installer sans affamer la file, et elle ne garde cette part que tant qu'elle tourne.
+if ($smallVram -and -not $env:VICTORY_TEXTURE_ROOM_PERCENT) {
+    $more.VICTORY_TEXTURE_ROOM_PERCENT = '94'
+}
+$textureLine = if ($env:VICTORY_TEXTURE_ROOM_PERCENT) { "$($env:VICTORY_TEXTURE_ROOM_PERCENT) (environnement)" } else { '94 (le moteur garde 78 % tant que la frame generation tourne, et rend ces 22 % des qu''elle est coupee)' }
+# NE PAS ACTIVER LES NIVEAUX A LA DEMANDE ICI. `VICTORY_LEVELS_ON_DEMAND=1` (une texture ne prend
+# que les niveaux de mip que le titre tient) marche sur le papier : essai du 2026-11-28 23:20, la carte
+# est passee de 7 721 Mo (738 au-dessus du budget) a 6 290 Mo (sous le budget) et les refus
+# d'allocation de 6 504 a ZERO. Mais le rendu est casse : la prison est ressortie TOUTE NOIRE et les
+# couleurs fausses, parce que le titre echantillonne des niveaux que la carte n'a pas (ils se lisent a
+# zeros : une texture noire, c'est ecrit dans crates/victory-gpu/src/tiles.rs). Le laisser a 0.
+if ($smallVram -and -not $env:VICTORY_LEVELS_ON_DEMAND) { $more.VICTORY_LEVELS_ON_DEMAND = '0' }
+# A la place, on reprend la VRAM des copies de tampons du titre sur la carte : 64 Ko en copiait
+# 3 739 (989 Mo mesure le 2026-11-28 23:03). A 1 Mo, seuls les gros y vont (~0,5 Go de gagne, et moins
+# de comparaisons par frame : c'est le deuxieme reglage de l'option `fast`, mesure par l'upstream a
+# 420-450 ms de preparation contre 240-350). Ce qui reste en memoire du PC est lu par le bus : un peu
+# plus de trafic PCIe, aucune difference a l'image. GTA6_NO_BUFFERS=1 garde les 64 Ko.
+if ($smallVram -and -not $env:GTA6_NO_BUFFERS -and $env:VICTORY_CARD_BUFFERS_MIN_KB -ne '1024') {
+    $more.VICTORY_CARD_BUFFERS_MIN_KB = '1024'
+}
+# Et le total de ces copies sur la carte : 83 copies de 1 Mo et plus faisaient encore 737 Mo le
+# 2026-11-28 23:42 (mesure : `the card's memory: 83 copies 737 MB`). A 384 Mo la file de textures
+# reprend ~350 Mo, pour 1 a 3 Mo par frame de trafic PCIe en plus -- et c'est ce qui manquait pour que
+# la carte tienne : a 23:42 elle etait 339 Mo au-dessus de son budget et D3D12 a refuse un allocateur de
+# commandes (`a host state prelude did not record`, 0x8007000E), ce qui termine la partie.
+if ($smallVram -and -not $env:GTA6_NO_BUFFERS -and -not $env:VICTORY_CARD_BUFFERS_MB) {
+    $more.VICTORY_CARD_BUFFERS_MB = '384'
+}
+# LEVIER CPU MESURE, desormais le defaut et non plus l'option `fast` : VICTORY_LATE_WAIT=3 fait les
+# ecritures des vols en bas de pipe. Mesure de l'upstream (docs/README-fxceless.md) : la preparation
+# d'une frame passe de 420-450 ms a 240-350 ms. Ici, journal du 2026-11-29 00:02 a 7,3 fps : 124 ms sur
+# le thread qui soumet, dont 38,8 ms de snapshots des plages que les shaders peuvent ecrire et 58,6 ms
+# de copie de retour ; c'est ce que LATE_WAIT=3 attaque. GTA6_NO_TUNE=1 ou VICTORY_LATE_WAIT dans
+# l'environnement gardent la main.
+if ($smallVram -and -not $env:VICTORY_LATE_WAIT) { $more.VICTORY_LATE_WAIT = '3' }
 if ($env:GTA6_NO_TUNE -eq '1') { $more = @{}; Write-Host 'GTA6_NO_TUNE=1: foxhound defaults (no pool or placed-order tuning).' }
 else { Write-Host ("Tuning for {0} logical CPUs, {1} GB RAM, {2} MB VRAM: {3}" -f $cpus, $ramGb, $vramMb, (($more.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' ')) }
 # Option lowres (PLAY_FRAMEGEN.exe lowres) : la scene en 960x540 pour ce lancement seulement. La taille
@@ -285,15 +340,33 @@ if ($Safe) {
     $more.VICTORY_AMBIENT_ONCE = '1'
     Write-Host 'Option safe : estimation de lumiere a un seul rebond (le defaut du moteur depuis le 2026-11-28).'
 }
+# Option dim : la meme chose, plus l'estimation de lumiere elle-meme abaissement (0.8 -> 0.6). Sans
+# elle, le parametre -Dim ne faisait rien du tout.
+if ($Dim) {
+    $more.VICTORY_AMBIENT_ONCE = '1'
+    $more.VICTORY_AMBIENT = '0.6'
+    $more.VICTORY_AMBIENT_AIR = '1.0'
+    Write-Host 'Option dim : un seul rebond et lumiere d''ambiance a 0.6 (interieurs moins blancs).'
+}
 # Option fast (PLAY_FRAMEGEN.exe fast) : lowres + les deux reglages CPU documentes (docs/README-fxceless.md,
 # 420-450 ms ramenes a 240-350 ms sur la machine de l'upstream). LATE_WAIT=3 laisse les ecritures des
 # vols se faire en bas de pipe ; CARD_BUFFERS_MIN_KB=1024 ne copie sur la carte que les tampons de 1 Mo
 # et plus (moins de comparaisons par frame, plus de lectures par le bus). A mesurer : le journal donne le
 # detail frame par frame.
 if ($Fast) {
-    $more.VICTORY_LATE_WAIT = '3'
-    $more.VICTORY_CARD_BUFFERS_MIN_KB = '1024'
-    Write-Host 'Option fast : LATE_WAIT=3 et copies sur la carte a partir de 1 Mo (reglages mesures de l''upstream).'
+    # Les deux reglages ci-dessus sont maintenant le defaut (LATE_WAIT=3 et copies a partir de 1 Mo), donc
+    # `fast` fait autre chose : il donne plus de threads a la traduction des listes. Mesure du
+    # 2026-11-29 00:17 : 38 676 a 40 000 appels de liste traduits par frame coutent 540 ms tous threads
+    # confondus (~90 ms muraux avec 6 threads) et le thread qui soumet passe 105 a 113 ms par frame
+    # au demeurant. 8 threads de traduction au lieu de 6 peuvent ramener ces 90 ms a ~70, au prix de
+    # coeurs pris au jeu lui-meme : a mesurer, c'est un essai.
+    $more.VICTORY_THIN_THREADS = '8'
+    $more.VICTORY_UNDER_THREADS = '5'
+    $more.VICTORY_LAND_THREADS = '3'
+    # Et moins de temps passe sur les textures par frame (16 ms par defaut) : des frames plus regulieres,
+    # des textures qui arrivent un peu plus lentement.
+    $more.VICTORY_TEXTURE_STAGE_MS = '8'
+    Write-Host 'Option fast : 8 threads de traduction (au lieu de 6), 5 de fond, 3 de depose, textures 8 ms/frame.'
 }
 $opts = @{ SeriesS = $chosen.SeriesS; Dlss = $chosen.Dlss; FrameGen = $chosen.FrameGen; Fps = $chosen.Fps }
 $opts.More = $more
@@ -311,6 +384,13 @@ if ($opts.FrameGen) {
     elseif ($gpuName -match 'RTX\s*50\d\d') { $opts.FrameGenX = 4 }
     $fgx = if ($opts.FrameGenX) { $opts.FrameGenX } else { 2 }
     Write-Host ('GPU: {0}; frame generation {1}x' -f $gpuName, $fgx)
+    if ($smallVram) {
+        Write-Host ('Textures: ligne de la file a {0} pour cent du budget.' -f $textureLine)
+        Write-Host 'Si des textures manquent encore dehors : F1 -> SERIES S PICTURE -> 960X540.'
+        Write-Host 'Ce que cette machine peut rendre : le CPU traduit ~40 000 appels de liste par frame et'
+        Write-Host 'passe 124 ms par frame sur le seul thread qui soumet. Les mesures du fork donnent 6 a 13 fps.'
+        Write-Host 'La frame generation double l''affichage SI une frame tient sous 100 ms (10 fps de base).'
+    }
 }
 # 6 coeurs : le thread qui soumet les commandes est la limite ; AboveNormal suffit a lui donner la main
 # sans affamer Windows, contrairement a High sur une machine de jeu.

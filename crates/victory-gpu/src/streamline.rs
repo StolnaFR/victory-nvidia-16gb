@@ -134,6 +134,76 @@ impl Asked {
     }
 }
 
+/// What frame generation asks of the card's memory, for the texture queue's
+/// line (`crate::resource::room_line`): 0 when nothing asks for it, 1 when it
+/// is set up but off (`VICTORY_FRAMEGEN=1` with `VICTORY_FRAMEGEN_X` 0, or the
+/// F1 menu's "ready"), and the frames it shows per frame rendered (2 and up)
+/// when it is on.
+///
+/// Its buffers (motion and depth of the last frame, the generated frame, its
+/// queue of presents) are made in our process, so they count in the card's use
+/// like our textures do, and nothing weighs them beforehand. Measured on the
+/// 8 GB machine of this fork (2026-11-28 21:05-21:15, frame generation 2x, the
+/// texture queue's line at 94 %): 7,879 MB in use against a budget of
+/// 7,027 MB, 39,260 allocations of upload buffers refused (`0x8007000E`),
+/// 31,848 textures waiting and 41,379 slots passed over unmapped -- the picture
+/// with textures missing. At 80 % (2026-11-28 22:37) the card stayed under
+/// its budget but the queue was refused all run: 25,655 textures waiting,
+/// 1,871 MB uploaded instead of 4,460. So a share is kept whatever the
+/// launcher says, at 78 % ([`crate::resource::held_for_framegen`]), and only
+/// while frame generation runs: [`give_up_for_room`] gives it back.
+pub(crate) fn frame_generation() -> u64 {
+    static ASKED: OnceLock<bool> = OnceLock::new();
+    let asked = *ASKED.get_or_init(|| {
+        let on = |name: &str| std::env::var(name).is_ok_and(|v| v.trim() == "1");
+        on("VICTORY_FRAMEGEN") || on("VICTORY_FSR_FRAMEGEN")
+    });
+    if !asked {
+        return 0;
+    }
+    // What is asked now: the settings menu can have turned it off since the
+    // start (`framegen_wanted` is the start's until it does).
+    let wanted = framegen_wanted();
+    if wanted == 0 {
+        return 0;
+    }
+    // Given up for the run when its buffers did not fit ([`give_up_for_room`]):
+    // nothing is asked of the texture queue's line for it any more, so the
+    // textures get its share back.
+    if FG_GIVEN_UP.load(std::sync::atomic::Ordering::Relaxed) {
+        return 0;
+    }
+    let fsr = std::env::var("VICTORY_FSR_FRAMEGEN").is_ok_and(|v| v.trim() == "1");
+    u64::from(wanted).max(u64::from(fsr))
+}
+
+/// Frame generation was given up for the run because its buffers do not fit on
+/// the card ([`give_up_for_room`]): [`frame_generation`] then asks nothing of
+/// the texture queue's line, and the textures get its share back. The F1
+/// menu's choice ([`set_framegen`]) clears it.
+static FG_GIVEN_UP: AtomicBool = AtomicBool::new(false);
+
+/// Frame generation's buffers do not fit on the card with the textures: it is
+/// given up for the run rather than letting the card stay over its budget
+/// (which ends the run with `0x8007000E`). Its buffers go back to the textures
+/// ([`frame_generation`] then 0), and the F1 menu asks for it again.
+///
+/// Measured on this fork's machine (2026-11-28 23:42): the card sat 339 MB over
+/// its budget when D3D12 refused a command allocator and the run ended, with
+/// frame generation on and 737 MB of the title's buffer copies on the card;
+/// and (2026-11-29 00:02) 7,892 MB against 6,874 with frame generation on, then
+/// the run stopped. A card over its budget with frame generation on is the one
+/// thing that ends these runs, and frame generation is the consumer that can go
+/// without the picture losing its textures.
+pub(crate) fn give_up_for_room(over_mb: u64) {
+    if !FG_GIVEN_UP.swap(true, Relaxed) {
+        tracing::warn!(
+            over_mb,
+            "frame generation is given up for the run: its buffers do not fit on the card with the textures, and a card over its budget is what ends a run (0x8007000E). The textures get its share back; F1 asks for it again"
+        );
+    }
+}
+
 /// What [`init`] made available: the upscaling (the title's renderer may be
 /// patched to the FidelityFX path for it) and frame generation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1806,8 +1876,12 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
             set_framegen([2, 4, 0, 6][(n / every % 4) as usize]);
         }
     }
+    // After a refusal for want of room the card is given time for its textures
+    // to be let go before it is asked again (about four seconds at 10 frames a
+    // second, more when the title is slower).
+    static RETRY_AT: AtomicU32 = AtomicU32::new(0);
     let wanted = framegen_wanted();
-    let on = on && wanted != 0;
+    let on = on && wanted != 0 && !FG_GIVEN_UP.load(Relaxed) && frame >= RETRY_AT.load(Relaxed);
     let times = if on { wanted } else { 0 };
     if on != calls.framegen_on || times != calls.framegen_times {
         let mut options = abi::DlssgOptions::new(if on { abi::DLSSG_ON } else { abi::DLSSG_OFF });
@@ -1841,9 +1915,24 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
         // past its budget. Taken as set: asked again at every present (1,828 times in one
         // run, after the menu's 3X on a full 12 GB card) it showed no generated frame at all.
         if code == 39 {
-            tracing::warn!(times = generated + 1, "DLSS Frame Generation is on with the card's memory past its budget: frames may come unevenly (the launcher leaves it room when it is on from the start)");
+            // The driver says its buffers do not fit on the card
+            // (`0x8007000E`). Asked again at every present it changed nothing
+            // (1,828 of them in one run, no generated frame at all): room is
+            // made instead -- the sweep lets idle textures go until the card is
+            // under `FRAMEGEN_UNDER_PERCENT` of its budget -- and frame
+            // generation is asked again a few presents later
+            // (`crate::resource::framegen_ask_room`).
+            crate::resource::framegen_ask_room();
+            RETRY_AT.store(frame.wrapping_add(40), Relaxed);
+            tracing::warn!(
+                times = generated + 1,
+                "DLSS Frame Generation: no room for its buffers on the card as it is; idle textures are let go and it is asked again"
+            );
         }
-        if code == 0 || code == 39 {
+        if code == 0 {
+            crate::resource::framegen_has_room();
+        }
+        if code == 0 {
             calls.framegen_on = on;
             // What was asked (the driver may give fewer): not set again until that changes.
             calls.framegen_times = times;
@@ -1962,6 +2051,8 @@ pub(crate) fn framegen_kind() -> Option<&'static str> {
 /// Asks frame generation off (0) or for `times` frames shown for each one rendered (2..6;
 /// FSR 3 frame generation shows 2 for any of them), from the next present on.
 pub(crate) fn set_framegen(times: u32) {
+    // Asked again: a run that gave it up for want of room tries once more.
+    FG_GIVEN_UP.store(false, Relaxed);
     FG_WANTED.store(if times == 0 { 0 } else { times.clamp(2, 6) }, Relaxed);
     tracing::info!(times, kind = framegen_kind().unwrap_or("none"), "frame generation: asked from the settings menu");
 }
