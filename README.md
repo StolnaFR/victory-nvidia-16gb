@@ -549,6 +549,25 @@ generation, 94 % de textures) restent les plus rapides et les plus stables.
 **8 threads de traduction** au lieu de 6, 5 de fond, 3 de dépose, et 8 ms par frame pour les textures —
 le seul essai qui reste sur ce CPU, à mesurer dans le journal (`list calls translated … ms`).
 
+### 2026-11-29 13:12 — 1,8 Go réservés pour des cibles de rendu déjà faites
+
+Partie de 9 minutes en cinématique (Series S 540p, frame generation coupée par le titre) : aucun
+plantage, mais **16 575 textures en attente, 22 871 lectures d'une texture dont la mémoire n'était
+plus là**, et la file qui répond **`no room, new textures wait` à chaque ligne** (96 fois). C'est ce
+que le joueur voit : un visage sans sa texture, et des personnages dont la texture clignote.
+
+La ligne de la file était pourtant sous le budget (78 % de 7 093 Mo) et **1 419 Mo étaient libres à
+l'intérieur des blocs de textures**. Le coupable est la réserve pour les cibles de rendu
+(`resource::targets_room_kept`) : elle ne rendait sa place qu'une fois les cibles à la moitié des
+3 072 Mo réservés, seuil jamais atteint à 540p où elles plafonnent à ~1 200 Mo. **1 844 Mo restaient
+donc réservés toute la partie** (7 270 Mo pesés contre une ligne de 5 530), et la passe de récupération
+laissait partir les textures inactives depuis 1,5 s à chaque envoi : la file les refaisait, elles
+disparaissaient, revenaient.
+
+Corrigé : la réserve part dès que les cibles n'ont pas grandi de 64 Mo pendant 20 s (avant la première
+croissance, elle reste, comme avant), et revient à la prochaine croissance. Rien n'est changé à la
+ligne de 78 % ni à la frame generation.
+
 ### 2026-11-29 11:58 — la FG qui n'affiche rien garde 1,5 Go, et la pilote faute
 
 Run de 11:52 à 11:59 en **960 × 540** (DLSS Performance, FG 2x). La correction de 11:32 a bien

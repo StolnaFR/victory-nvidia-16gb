@@ -1914,15 +1914,17 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
 /// their room kept, the queue stops that much earlier while the world
 /// loads and gets it back as the targets are made.
 ///
-/// Once the world's targets are made (half of the reserve or more) and
-/// have not grown by 64 MiB for `VICTORY_CARD_ROOM_FOR_TARGETS_SETTLE_MS`
-/// (20,000; 0: kept for the run, as before), nothing is kept: at 1440p the
-/// targets level off at 2.1-2.9 GB, and the rest of the 3,072 MB (990 MB
-/// at the first world frame, 160-640 MB in play) stayed reserved for
-/// targets that never came while thousands of textures waited for room
-/// (2026-11-26 diag run 16:28, 10:59:54: 8,722 MB in use + 836 MB kept
-/// for targets against a line of 9,527 MB). The reserve comes back when
-/// the targets grow by 64 MiB again (a new scene's), for as long again.
+/// Once the targets have not grown by 64 MiB for
+/// `VICTORY_CARD_ROOM_FOR_TARGETS_SETTLE_MS` (20,000; 0: kept for the
+/// run, as before), nothing is kept: at 1440p the targets level off at
+/// 2.1-2.9 GB, and the rest of the 3,072 MB (990 MB at the first world
+/// frame, 160-640 MB in play) stayed reserved for targets that never came
+/// while thousands of textures waited for room (2026-11-26 diag run 16:28,
+/// 10:59:54: 8,722 MB in use + 836 MB kept for targets against a line of
+/// 9,527 MB). The reserve comes back when the targets grow by 64 MiB again
+/// (a new scene's), for as long again. It is not asked that they hold half
+/// of the reserve: at 540p they level off at about 1,200 MB, and the
+/// reserve then stayed for the whole run ([`targets_kept`]).
 #[cfg(windows)]
 pub(crate) fn targets_room_kept() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -1950,7 +1952,10 @@ pub(crate) fn targets_room_kept() -> u64 {
     let (last, since) = targets_seen(last, since, targets, now);
     GREW[0].store(last, Relaxed);
     GREW[1].store(since, Relaxed);
-    targets_kept(most, targets, now.saturating_sub(since), settle)
+    // Nothing has grown before the targets first do (`since` 0): the reserve
+    // is kept whole, however long the loading takes.
+    let still = if since == 0 { 0 } else { now.saturating_sub(since) };
+    targets_kept(most, targets, still, settle)
 }
 
 /// [`targets_room_kept`]'s record of the targets' bytes (`last`) and of
@@ -1970,11 +1975,20 @@ fn targets_seen(last: u64, since: u64, targets: u64, now: u64) -> (u64, u64) {
 }
 
 /// What [`targets_room_kept`] keeps of `most`: what the targets do not
-/// hold yet, or nothing once they hold half of it or more and have not
-/// grown for `settle` ms (`still_ms`; `settle` 0: always kept).
+/// hold yet, or nothing once they have not grown for `settle` ms
+/// (`still_ms`; `settle` 0: always kept).
+///
+/// Half of `most` is not asked for, and asking it kept the reserve for a
+/// whole run: at 540p the world's targets level off at about 1,200 MB, under
+/// half of the 3,072 MB default. Measured (2026-11-29 13:03, Series S at
+/// 540p): 1,844 MB kept for render targets while 16,575 textures waited,
+/// `no room, new textures wait` on every room line of the run, and 22,871
+/// reads of textures whose memory was not there -- a character's face
+/// without its texture, and the flicker of the ones the sweep kept taking
+/// and the draws kept making again.
 #[cfg(any(windows, test))]
 fn targets_kept(most: u64, targets: u64, still_ms: u64, settle: u64) -> u64 {
-    if settle > 0 && targets >= most / 2 && still_ms >= settle {
+    if settle > 0 && still_ms >= settle {
         0
     } else {
         most.saturating_sub(targets)
@@ -5534,18 +5548,22 @@ float4 lit() : SV_Target { return 1.0; }
         assert_eq!(buffers_kept(Some(99_999)), 2048 * MIB);
     }
 
-    /// The room kept for render targets goes once the world's targets are
-    /// made and have stopped growing, and comes back when they grow again.
+    /// The room kept for render targets goes once the targets have stopped
+    /// growing, and comes back when they grow again.
     #[test]
     fn room_for_targets_is_given_up_once_they_settle() {
         const MIB: u64 = 1 << 20;
         let most = 3072 * MIB;
-        // Before the world: kept, however long.
-        assert_eq!(targets_kept(most, 652 * MIB, 60_000, 20_000), 2420 * MIB);
+        // Before the world nothing has grown yet: `targets_room_kept` passes
+        // a still time of 0, so the reserve stays however long the load takes.
+        assert_eq!(targets_kept(most, 652 * MIB, 0, 20_000), 2420 * MIB);
         // The world's first frames: still growing.
         assert_eq!(targets_kept(most, 2083 * MIB, 5_000, 20_000), 989 * MIB);
         // Settled: nothing kept.
         assert_eq!(targets_kept(most, 2432 * MIB, 20_000, 20_000), 0);
+        // Settled under half of `most` too: at 540p the targets level off at
+        // about 1,200 MB, and the reserve used to stay for the whole run.
+        assert_eq!(targets_kept(most, 1228 * MIB, 60_000, 20_000), 0);
         // `VICTORY_CARD_ROOM_FOR_TARGETS_SETTLE_MS=0`: kept as before.
         assert_eq!(targets_kept(most, 2432 * MIB, 600_000, 0), 640 * MIB);
 
