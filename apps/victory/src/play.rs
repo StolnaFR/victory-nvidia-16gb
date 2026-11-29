@@ -348,11 +348,14 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
             set("VICTORY_FRAMEGEN", "1");
             set("VICTORY_FRAMEGEN_X", &x.to_string());
             // Frame generation takes 1.5 to 2 GB of the card's memory, which the layer
-            // otherwise fills with textures. The engine holds the queue's line at 78 % only
-            // while frame generation runs, and gives those 22 % back as soon as it is off or
-            // given up (`resource::held_for_framegen`, `streamline::give_up_for_room`), so the
-            // launcher asks 94 in both cases (see README.md, "Ce qui a ete mesure").
-            set("VICTORY_TEXTURE_ROOM_PERCENT", "94");
+            // otherwise fills with textures. The engine holds the queue's line at 78 % while
+            // frame generation runs (`resource::held_for_framegen`), but only once it is live:
+            // the start, before its first present, kept the 94 % asked here, filled the card
+            // past its budget, and the first allocation came back 0x8007000E
+            // (`residency::allocation_error` then gave frame generation up for the run). Ask 80
+            // with it on (the line the engine's own full-card warning gives), 94 without: the
+            // textures leave room for its buffers from the first one.
+            set("VICTORY_TEXTURE_ROOM_PERCENT", if x > 0 { "80" } else { "94" });
         }
     }
     // AMD FSR 3 frame generation, made ready as DLSS frame generation is: auto, the layer uses
@@ -370,7 +373,7 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
         let x = *framegen_x.get_or_insert(if framegen { times } else { 0 });
         set("VICTORY_FRAMEGEN_X", &x.to_string());
         if !s.contains_key("VICTORY_TEXTURE_ROOM_PERCENT") {
-            s.insert("VICTORY_TEXTURE_ROOM_PERCENT".to_owned(), "94".to_owned());
+            s.insert("VICTORY_TEXTURE_ROOM_PERCENT".to_owned(), if x > 0 { "80" } else { "94" }.to_owned());
         }
     }
     let mut set = |k: &str, v: &str| drop(s.insert(k.to_owned(), v.to_owned()));
@@ -1120,7 +1123,7 @@ mod tests {
         // the Series S profile has no picture size of its own
         assert_eq!(get("VICTORY_NATIVE_1440P"), None);
         assert_eq!((get("VICTORY_DLSS_MODE"), get("VICTORY_FRAMEGEN_X")), (Some("performance"), Some("6")));
-        assert_eq!(get("VICTORY_TEXTURE_ROOM_PERCENT"), Some("94"));
+        assert_eq!(get("VICTORY_TEXTURE_ROOM_PERCENT"), Some("80"));
         assert_eq!(get("VICTORY_FRAME_INTERVAL_US"), Some("16667"));
         // a switch with a value is set, an empty one unset; the menu's own choices are not switches
         assert_eq!((get("VICTORY_AMBIENT"), get("VICTORY_EARLY_DEPTH")), (Some("0.5"), None));

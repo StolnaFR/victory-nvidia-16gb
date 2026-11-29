@@ -2088,12 +2088,21 @@ pub(crate) fn room_line(budget: u64) -> u64 {
     } else {
         line_for(budget)
     };
-    let line = held_for_framegen(line, budget, crate::streamline::frame_generation());
+    // Asked for from the start counts as on: before frame generation's first
+    // present, the queue filled the card to the launcher's 94 % and the first
+    // upload buffer came back 0x8007000E (run of 2026-11-29 12:27, 88,525 of
+    // them). The line is held from the first texture.
+    let times = crate::streamline::frame_generation().max(
+        std::env::var("VICTORY_FRAMEGEN_X")
+            .ok()
+            .and_then(|x| x.trim().parse::<u64>().ok())
+            .unwrap_or(0),
+    );
+    let line = held_for_framegen(line, budget, times);
     // Said once, so that a run at 94 % of the budget with frame generation on
     // shows where the rest of the card went.
     static SAID: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     SAID.get_or_init(|| {
-        let times = crate::streamline::frame_generation();
         if times > 0 {
             tracing::info!(
                 times,
