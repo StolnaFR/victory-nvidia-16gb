@@ -453,26 +453,40 @@ Journal du 00:58 (mode 3, 960x540, 5,9 fps, 169,5 ms par frame) :
 Le mode 3 demande maintenant :
 
 - **8 threads de traduction** au lieu de 6 (`VICTORY_THIN_THREADS`), 5 de fond, 4 de dépose ;
-- **768 Mo de copies de tampons sur la carte** au lieu de 384 (`VICTORY_CARD_BUFFERS_MB`) : les
-  250 Mo de plages comparées par frame passent du CPU à la carte, qui les compare pendant que le
-  thread qui soumet fait autre chose. Le moteur refuse toujours une copie si la carte dépasserait
-  97 % de son budget, donc ce plafond ne peut pas la remplir au-delà ;
-- **4 ouvriers de streaming** au lieu de 12 (`VICTORY_DSTORAGE_WORKERS`) : à 7 fps, douze threads de
-  décodage se disputent les six cœurs avec le jeu et la file de textures passe son temps à attendre
-  son verrou (840 à 1 094 ms par 5 s au journal) ;
-- **8 ms par frame** pour la file de textures au lieu de 16 (`VICTORY_TEXTURE_STAGE_MS`).
+- **512 Mo de copies de tampons sur la carte** au lieu de 384 (`VICTORY_CARD_BUFFERS_MB`), pour que
+  la carte compare les grosses plages écrites par les shaders au lieu du CPU.
 
-Ce qu'on peut en attendre, **à vérifier dans le journal** (aucun essai en jeu n'a été fait pour ce
-commit) : de l'ordre de 125 à 135 ms par frame, soit 7,5 à 8 images de base et 15 à 16 avec la frame
-generation. **Pas 30.** Pour afficher 30 images avec la FG 2x il faut 15 images de base, donc 66 ms
-par frame ; la couche en passe 136 sur ce CPU, et ce coût suit le nombre d'appels de liste et la
-mémoire du titre, pas la résolution — descendre encore la scène n'y changerait rien.
+**Mesuré le 2026-11-29 de 01:09 à 01:16** (mode 3, prison puis dehors) :
+
+- à 768 Mo de tampons, **80 copies de 723 Mo** sont allées sur la carte et les snapshots du CPU sont
+  tombés de **250 à 28 Mo par frame** ; la prison est passée de 5,9 à **10-14,5 fps de base**, soit
+  **20 à 29 images affichées** avec la frame generation 2x, toutes textures présentes ;
+- dehors, la carte est montée à **6 849 Mo sur un budget de 7 001** (152 Mo libres) : D3D12 a refusé
+  une allocation (`0x8007000E`, « host state prelude did not record ») et le pilote a planté
+  (`nvwgf2umx+0x332113`). La carte n'était pas *au-dessus* de son budget, donc l'ancienne règle de
+  abandon de la FG (256 Mo au-dessus pendant 3 s) ne s'est jamais déclenchée.
+
+Deux réglages de l'essai ont été retirés : `VICTORY_TEXTURE_STAGE_MS=8` faisait passer le travail de
+la file de textures de 0,9 à **1,2-2,2 s par 5 s** (plus de passages arrêtés à leur temps, plus de
+verrous), et 4 ouvriers de streaming laissaient la file plus longue. Le mode 3 les remet à 16 ms et
+au défaut (12 ouvriers).
+
+Le moteur coupe aussi la frame generation quand la carte garde **moins de 192 Mo libres pendant 3 s**
+(`VICTORY_FRAMEGEN_ROOM_MB`, 0 à 1024), même sous son budget : la FG rend ses tampons aux textures et
+disparaît au lieu de laisser la partie finir en `0x8007000E`. Le menu F1 la redemande.
+
+Avec 512 Mo et ce garde-fou, compte sur un peu moins que les 29 images de la prison (de l'ordre de
+24 à 27), 15 à 20 dehors, et **pas de plantage mémoire**. Pour afficher 30 images avec la FG 2x il
+faut 15 images de base, donc 66 ms par frame ; la couche en passe 100 à 136 sur ce CPU, et ce coût
+suit le nombre d'appels de liste et la mémoire du titre, pas la résolution — descendre encore la
+scène n'y changerait rien.
 
 Si le journal montre encore des snapshots (`shader writes looked for on the CPU`), essayer
-`VICTORY_CARD_BUFFERS_MB=1024`, puis `VICTORY_THIN_THREADS=10` ; si des textures manquent, revenir à
-`VICTORY_DSTORAGE_WORKERS=8` ou `VICTORY_CARD_BUFFERS_MB=512`. Ne pas remonter la ligne de textures
-au-dessus de 78 % avec la frame generation : la mesure du 23:42 a laissé la carte 339 Mo au-dessus de
-son budget et le pilote a refusé les tampons de la FG.
+`VICTORY_CARD_BUFFERS_MB=640` au plus, puis `VICTORY_THIN_THREADS=10` ; si la carte manque de place
+dehors ou plante, `VICTORY_CARD_BUFFERS_MB=448` ou `384`, et `VICTORY_FRAMEGEN_ROOM_MB=256` pour
+couper la FG plus tôt. Ne pas remonter la ligne de textures au-dessus de 78 % avec la frame
+generation : la mesure du 23:42 a laissé la carte 339 Mo au-dessus de son budget et le pilote a
+refusé les tampons de la FG.
 
 ### 2026-11-29 — la frame generation rend sa place quand elle ne tient pas
 

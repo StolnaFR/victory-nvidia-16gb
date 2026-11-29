@@ -2629,18 +2629,45 @@ fn framegen_over_mb() -> u64 {
 #[cfg(windows)]
 const FRAMEGEN_OVER_MS: u64 = 3_000;
 
-/// Since when the card has been over its budget by [`framegen_over_mb`] with
-/// frame generation on (0: it is not), in [`crate::host::now_ms`] milliseconds.
+/// The room the card must keep free with frame generation on: below it for
+/// [`FRAMEGEN_OVER_MS`], frame generation is given up for the run
+/// (`VICTORY_FRAMEGEN_ROOM_MB`, 192, 0 to 1024; 0: the over-budget rule only).
+///
+/// The run of 2026-11-29 01:16: the card held 6,849 MB of a budget of 7,001
+/// (152 MB free) when D3D12 refused a command allocator's host state prelude
+/// (`0x8007000E`) and the driver faulted. The card was *not* over its budget,
+/// so [`framegen_over_budget`]'s over-budget rule never fired; the room frame
+/// generation's buffers take is needed by the title's own allocations before
+/// the card counts as full.
+#[cfg(windows)]
+fn framegen_room_mb() -> u64 {
+    static MB: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MB.get_or_init(|| {
+        std::env::var("VICTORY_FRAMEGEN_ROOM_MB")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(192)
+            .min(1024)
+    })
+}
+
+/// Since when the card has been over its budget by [`framegen_over_mb`] (or
+/// under [`framegen_room_mb`] of free room) with frame generation on (0: it is
+/// not), in [`crate::host::now_ms`] milliseconds.
 #[cfg(windows)]
 static FRAMEGEN_OVER_SINCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Whether frame generation should be given up: it is asked for (`times`), and
-/// the card has stayed over its budget by more than [`framegen_over_mb`] for
-/// [`FRAMEGEN_OVER_MS`] milliseconds.
+/// the card has stayed over its budget by more than [`framegen_over_mb`], or
+/// with less than [`framegen_room_mb`] of free room, for [`FRAMEGEN_OVER_MS`]
+/// milliseconds.
 #[cfg(windows)]
 fn framegen_over_budget(budget: u64, used: u64, now_ms: u64, times: u64) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
-    if times == 0 || used <= budget.saturating_add(framegen_over_mb() << 20) {
+    let over = used > budget.saturating_add(framegen_over_mb() << 20);
+    let room = framegen_room_mb() << 20;
+    let low = room > 0 && budget.saturating_sub(used) < room;
+    if times == 0 || !(over || low) {
         FRAMEGEN_OVER_SINCE.store(0, Relaxed);
         return false;
     }
