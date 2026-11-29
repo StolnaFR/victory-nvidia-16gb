@@ -148,8 +148,8 @@ if ($Check) {
         }
         Write-Host ("niveaux:    {0}" -f $tiles)
         $buffers = if ($env:GTA6_NO_BUFFERS -eq '1') { '64 Ko (GTA6_NO_BUFFERS=1)' } elseif ($env:VICTORY_CARD_BUFFERS_MIN_KB) { "$($env:VICTORY_CARD_BUFFERS_MIN_KB) Ko (environnement)" } else { '1024 Ko : ~0,5 Go de VRAM rendu a la file de textures' }
-        $cardTotal = if ($Mode -eq '3') { '512' } else { '384' }
-        $cap = if ($env:GTA6_NO_BUFFERS -eq '1') { '' } elseif ($env:VICTORY_CARD_BUFFERS_MB) { ", total $($env:VICTORY_CARD_BUFFERS_MB) Mo (environnement)" } else { ", total $cardTotal Mo (mode 3 : 512 ; 768 essayes le 29/11 a 01:16 : 723 Mo sur la carte, puis 0x8007000E dehors)" }
+        $cardTotal = if ($Mode -eq '3') { '768' } else { '384' }
+        $cap = if ($env:GTA6_NO_BUFFERS -eq '1') { '' } elseif ($env:VICTORY_CARD_BUFFERS_MB) { ", total $($env:VICTORY_CARD_BUFFERS_MB) Mo (environnement)" } else { ", total $cardTotal Mo (mode 3 : 768 ; 512 essayes le 29/11 a 10:14 : copies evincees, 4-5 fps)" }
         Write-Host ("tampons:    copies sur la carte a partir de {0}{1}" -f $buffers, $cap)
         $pic = '720 (defaut du profil)'
         $savedFile = Join-Path $repo 'victory-settings.txt'
@@ -253,22 +253,27 @@ else { $more.VICTORY_THIN_THREADS = '2'; $more.VICTORY_UNDER_THREADS = '2'; $mor
 # MODE 3, reglages turbo (2026-11-29, mesures des 01:09-01:16). Le journal du 00:58 (5,9 fps,
 # 169,5 ms par frame) disait ou passe le temps : 136 ms sur le thread qui soumet, dont 35,6 ms a
 # copier 250 Mo de plages pour chercher ce que les shaders y ont ecrit, et 39,6 ms dans les etapes
-# des listes ; 540 ms de traduction tous threads confondus. Deux leviers mesures :
+# des listes ; 540 ms de traduction tous threads confondus. Les leviers mesures :
 #  - la comparaison des tampons du titre se fait sur la carte au lieu du CPU (`shadow::card_room_for`).
-#    Au premier essai (768 Mo) 80 copies de 723 Mo sont allees sur la carte et les snapshots CPU sont
-#    tombes de 250 a 28 Mo par frame : la prison est passee de 10 a 14,5 fps de base (20 a 29 avec la
-#    frame generation). Mais dehors la carte est montee a 6 849 Mo sur 7 001 et D3D12 a refuse une
-#    allocation (0x8007000E), puis le pilote a plante. 512 Mo gardent le plus gros du gain en
-#    laissant ~360 Mo de marge a la carte.
+#    A 768 Mo, 80 copies de 723 Mo sont allees sur la carte et les snapshots CPU sont tombes de 250 a
+#    28 Mo par frame : la prison est passee de 5,9 a 10-14,5 fps de base (20 a 29 avec la frame
+#    generation), toutes textures presentes.
+#    L'essai a 512 Mo (10:14) est pire : la carte a ejecte les copies (0 Mo gardes), le CPU a repris
+#    57 a 110 Mo de copies par frame et le jeu est retombe a 4-5 fps, sans meme baisser la carte
+#    (6 860 Mo). 768 Mo sont le plafond qui tient les copies en place.
 #  - 8 threads de traduction au lieu de 6 (le mode `fast` avait deja ce chiffre) : 540 ms ramenes a
-#    ~400 ms muraux. C'est le seul autre gain mesure.
-# Ne pas remettre `VICTORY_TEXTURE_STAGE_MS=8` : mesure des 01:16, le passage des textures est monte
-# de 0,9 a 1,2-2,2 s par 5 s (plus de passages arretes a leur temps, plus de verrous), et quatre
-# ouvriers de streaming (au lieu de 12) laissaient la file plus longue. Les deux ont ete retires.
+#    ~400 ms muraux. Le combo complet (768 Mo, 8 ms de passage des textures, 4 ouvriers, 8 threads)
+#    est celui qui a mesure 10-14,5 fps : on le garde tel quel.
+# Dehors la carte est montee a 6 849/7 001 (01:16) et 6 860/7 125 (10:14) : c'est la frame generation
+# qui ne tient pas. Le moteur la coupe des que la carte garde moins de 448 Mo libres pendant 3 s
+# (`VICTORY_FRAMEGEN_ROOM_MB`) et rend ses ~1,5 Go aux textures, au lieu de finir en 0x8007000E ou en
+# faute du pilote (0xc0000005). En prison (~1 Go libre) elle reste.
 if ($Mode -eq '3') {
     $more.VICTORY_THIN_THREADS = '8'
     $more.VICTORY_UNDER_THREADS = '5'
     $more.VICTORY_LAND_THREADS = '4'
+    $more.VICTORY_TEXTURE_STAGE_MS = '8'
+    $more.VICTORY_DSTORAGE_WORKERS = '4'
 }
 # 16 Go de RAM : deux ouvriers de compilation de pipelines au lieu de deux tiers des threads (chacun
 # garde des donnees en memoire pendant le chargement) ; c'est ce qui a permis de depasser le point de
@@ -329,9 +334,10 @@ if ($smallVram -and -not $env:GTA6_NO_BUFFERS -and $env:VICTORY_CARD_BUFFERS_MIN
 # la carte tienne : a 23:42 elle etait 339 Mo au-dessus de son budget et D3D12 a refuse un allocateur de
 # commandes (`a host state prelude did not record`, 0x8007000E), ce qui termine la partie.
 if ($smallVram -and -not $env:GTA6_NO_BUFFERS -and -not $env:VICTORY_CARD_BUFFERS_MB) {
-    # Mode 3 : 512 Mo, pour sortir du CPU les grosses plages comparees par frame sans refaire le
-    # 0x8007000E de 01:16 (768 Mo : 6 849 Mo sur 7 001 dehors). Les autres modes gardent 384 Mo.
-    $more.VICTORY_CARD_BUFFERS_MB = if ($Mode -eq '3') { '512' } else { '384' }
+    # Mode 3 : 768 Mo (mesure des 01:16 : snapshots CPU 250 -> 28 Mo par frame, prison 10-14,5 fps
+    # de base). A 512 Mo (10:14) les copies sont evincees et le jeu retombe a 4-5 fps. Les autres
+    # modes gardent 384 Mo.
+    $more.VICTORY_CARD_BUFFERS_MB = if ($Mode -eq '3') { '768' } else { '384' }
 }
 # LEVIER CPU MESURE, desormais le defaut et non plus l'option `fast` : VICTORY_LATE_WAIT=3 fait les
 # ecritures des vols en bas de pipe. Mesure de l'upstream (docs/README-fxceless.md) : la preparation

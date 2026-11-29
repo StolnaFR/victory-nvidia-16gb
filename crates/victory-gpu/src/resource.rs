@@ -2631,14 +2631,16 @@ const FRAMEGEN_OVER_MS: u64 = 3_000;
 
 /// The room the card must keep free with frame generation on: below it for
 /// [`FRAMEGEN_OVER_MS`], frame generation is given up for the run
-/// (`VICTORY_FRAMEGEN_ROOM_MB`, 192, 0 to 1024; 0: the over-budget rule only).
+/// (`VICTORY_FRAMEGEN_ROOM_MB`, 448, 0 to 1024; 0: the over-budget rule only).
 ///
-/// The run of 2026-11-29 01:16: the card held 6,849 MB of a budget of 7,001
-/// (152 MB free) when D3D12 refused a command allocator's host state prelude
-/// (`0x8007000E`) and the driver faulted. The card was *not* over its budget,
-/// so [`framegen_over_budget`]'s over-budget rule never fired; the room frame
-/// generation's buffers take is needed by the title's own allocations before
-/// the card counts as full.
+/// Two runs of 2026-11-29: 01:16, 6,849 MB of a budget of 7,001 (152 MB free),
+/// ended in D3D12's `0x8007000E` and then the driver fault; 10:14, 6,860 MB of
+/// 7,125 (265 MB free), ended in the driver fault alone (`0xc0000005` at
+/// `nvwgf2umx+0x332113`). Both were *under* their budget, so the over-budget
+/// rule never fired. The sweep still read 265 MB four seconds before the second
+/// fault: 192 MB of room was below the line either run ever reached, so it could
+/// not catch them. 448 MB is the line that leaves the title's own allocations
+/// (render targets, command allocators) room before the driver is asked to fail.
 #[cfg(windows)]
 fn framegen_room_mb() -> u64 {
     static MB: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
@@ -2646,7 +2648,7 @@ fn framegen_room_mb() -> u64 {
         std::env::var("VICTORY_FRAMEGEN_ROOM_MB")
             .ok()
             .and_then(|v| v.trim().parse().ok())
-            .unwrap_or(192)
+            .unwrap_or(448)
             .min(1024)
     })
 }
