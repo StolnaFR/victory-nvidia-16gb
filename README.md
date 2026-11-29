@@ -439,6 +439,41 @@ présents sans en ajouter. Le reste de la frame : 108,9 ms de préparation sur l
 frame, il en faut 145, et le travail est la traduction de ~40 000 appels de liste par frame. Aucun
 réglage du lanceur ne divise ce coût par quatre ; l'upstream lui-même annonce 6 à 13 fps sur ce titre.
 
+### 2026-11-29 — mode 3 passe en turbo : les leviers qui restent
+
+Journal du 00:58 (mode 3, 960x540, 5,9 fps, 169,5 ms par frame) :
+
+| poste | mesure |
+|---|---|
+| thread qui soumet | **136,4 ms**, dont 35,6 ms de snapshots des plages que les shaders écrivent, 39,6 ms dans les étapes des listes, 25,1 ms à attendre les vols, 28,1 ms de copies (45,2 Mo) |
+| copie de retour | 38,9 ms pour 8,8 Mo |
+| carte | 37,5 ms — elle a du temps libre |
+| listes traduites | 38 000 à 46 000 appels, **540 à 690 ms** tous threads confondus |
+
+Le mode 3 demande maintenant :
+
+- **8 threads de traduction** au lieu de 6 (`VICTORY_THIN_THREADS`), 5 de fond, 4 de dépose ;
+- **768 Mo de copies de tampons sur la carte** au lieu de 384 (`VICTORY_CARD_BUFFERS_MB`) : les
+  250 Mo de plages comparées par frame passent du CPU à la carte, qui les compare pendant que le
+  thread qui soumet fait autre chose. Le moteur refuse toujours une copie si la carte dépasserait
+  97 % de son budget, donc ce plafond ne peut pas la remplir au-delà ;
+- **4 ouvriers de streaming** au lieu de 12 (`VICTORY_DSTORAGE_WORKERS`) : à 7 fps, douze threads de
+  décodage se disputent les six cœurs avec le jeu et la file de textures passe son temps à attendre
+  son verrou (840 à 1 094 ms par 5 s au journal) ;
+- **8 ms par frame** pour la file de textures au lieu de 16 (`VICTORY_TEXTURE_STAGE_MS`).
+
+Ce qu'on peut en attendre, **à vérifier dans le journal** (aucun essai en jeu n'a été fait pour ce
+commit) : de l'ordre de 125 à 135 ms par frame, soit 7,5 à 8 images de base et 15 à 16 avec la frame
+generation. **Pas 30.** Pour afficher 30 images avec la FG 2x il faut 15 images de base, donc 66 ms
+par frame ; la couche en passe 136 sur ce CPU, et ce coût suit le nombre d'appels de liste et la
+mémoire du titre, pas la résolution — descendre encore la scène n'y changerait rien.
+
+Si le journal montre encore des snapshots (`shader writes looked for on the CPU`), essayer
+`VICTORY_CARD_BUFFERS_MB=1024`, puis `VICTORY_THIN_THREADS=10` ; si des textures manquent, revenir à
+`VICTORY_DSTORAGE_WORKERS=8` ou `VICTORY_CARD_BUFFERS_MB=512`. Ne pas remonter la ligne de textures
+au-dessus de 78 % avec la frame generation : la mesure du 23:42 a laissé la carte 339 Mo au-dessus de
+son budget et le pilote a refusé les tampons de la FG.
+
 ### 2026-11-29 — la frame generation rend sa place quand elle ne tient pas
 
 Le mode 3 (frame generation 2x) tenait 1,5 Go de la carte réservés à la frame generation même
