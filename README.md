@@ -491,6 +491,13 @@ plafonnée à **84 %** du budget au lieu des 94 % du lanceur, ce qui laisse ~700
 et aux cibles de rendu du titre. C'est ce plafond qui doit supprimer les écrans noirs/blancs. Pour
 retrouver la FG après le braquage, revenir dans une zone légère (prison, intérieur) et appuyer sur F1.
 
+**Mesuré le 2026-11-29 10:52-10:59** (dehors, braquages) : la FG a tenu 13-31 images (pointes 30-40),
+puis le garde-fou l'a coupée à 10:57 ; deux minutes plus tard, ce n'est pas elle mais le **DLSS
+upscaler** qui a manqué de VRAM (`out of VRAM (39)` trois fois, carte **7 627 Mo sur 7 061**, 0 refus
+d'upload) et le pilote a planté (`0xc0000005` à `nvwgf2umx+0x332113`). Le moteur traite maintenant ce
+refus comme celui des tampons de la FG : il fait de la place dans les textures (jusqu'à 74 % du
+budget) et le DLSS réessaie à l'image suivante ; une upscaling réussie rend la place.
+
 Avec ce garde-fou, compte sur les **20 à 29 images de la prison** et **pas de plantage mémoire** ;
 dehors, la FG se coupera d'elle-même quand la carte sera pleine (jeu à 5-8 images de base, sans le
 2x) plutôt que de planter. Pour afficher 30 images avec la FG 2x il faut 15 images de base, donc

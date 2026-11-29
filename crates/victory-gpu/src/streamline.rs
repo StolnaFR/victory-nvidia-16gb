@@ -1339,6 +1339,14 @@ fn evaluate(host: &crate::host::HostList, up: &Upscale, id: u64) -> bool {
     let camera = up.camera;
     let fail = |why: &str| {
         FAILED.fetch_add(1, Relaxed);
+        // The driver had no room for the upscaler's own buffers (2026-11-29
+        // 10:59: `out of VRAM (39)` three times, then the driver faulted with
+        // the card over its budget): let idle textures go, as for frame
+        // generation's buffers, and try again next frame.
+        #[cfg(windows)]
+        if why.contains("out of VRAM") {
+            crate::resource::ask_room_for_buffers("DLSS upscaling");
+        }
         tracing::warn!(id, "DLSS: the upscaling was not recorded: {why} (the output keeps what it had)");
         false
     };
@@ -1397,6 +1405,10 @@ fn evaluate(host: &crate::host::HostList, up: &Upscale, id: u64) -> bool {
             "DLSS: upscaling recorded in place of the title's FidelityFX"
         );
     }
+    // The upscaling is in: whatever asked the sweep for room (this upscaler,
+    // frame generation's buffers) has it now.
+    #[cfg(windows)]
+    crate::resource::framegen_has_room();
     true
 }
 

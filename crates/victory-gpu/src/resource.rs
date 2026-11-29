@@ -2624,6 +2624,29 @@ pub(crate) fn framegen_has_room() {
     FRAMEGEN_ROOM.store(false, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The layer asked the driver for its own buffers (the upscaler's, not only
+/// frame generation's) and the driver refused them for want of room: the sweep
+/// lets idle textures go until the card is under [`FRAMEGEN_UNDER_PERCENT`],
+/// and the asker tries again.
+///
+/// The upscaler needs the same making room as frame generation. The run of
+/// 2026-11-29 10:59 (outside heists, frame generation already given up at
+/// 10:57): `slEvaluateFeature: warning: out of VRAM (39)` three times with the
+/// card at 7,627 MB of a 7,061 MB budget, then `0xc0000005` at
+/// `nvwgf2umx+0x332113`. `framegen_has_room` clears this when the upscaling (or
+/// frame generation's buffers) is in again.
+#[cfg(windows)]
+pub(crate) fn ask_room_for_buffers(what: &str) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if !FRAMEGEN_ROOM.swap(true, Relaxed) {
+        tracing::warn!(
+            under_percent = FRAMEGEN_UNDER_PERCENT,
+            what,
+            "no room for the layer's buffers: idle textures are let go until the card is under this much of its budget"
+        );
+    }
+}
+
 /// By how much the card may be over its budget with frame generation on before
 /// it is given up (`VICTORY_FRAMEGEN_OVER_MB`, 256, 0 to 2048), and for how
 /// long that has to last (3 seconds: a spike at a scene change is not enough).
