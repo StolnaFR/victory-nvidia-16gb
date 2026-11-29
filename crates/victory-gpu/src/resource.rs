@@ -2120,13 +2120,12 @@ pub(crate) fn room_line(budget: u64) -> u64 {
 /// actually running; [`FRAMEGEN_UNDER_PERCENT`] makes the sweep go lower still
 /// when the driver has refused once.
 ///
-/// 84 once frame generation has been given up for want of room
-/// ([`crate::streamline::give_up_for_room`]): the run of 2026-11-29 10:27 kept
-/// the launcher's 94 % line after the give-up, the textures grew to 7,738-7,829
-/// MB against a 7,095 MB budget, and 18,804 upload buffers were refused
-/// (`E_OUTOFMEMORY`, "les ressources mémoire disponibles sont insuffisantes"):
-/// black and white frames, then the title ended. 84 % leaves about 700 MB that
-/// the upload buffers and the title's own allocations need.
+/// 78 once frame generation has been given up ([`crate::streamline::give_up_for_room`]),
+/// the same as while it runs: the run of 2026-11-29 11:11-11:19 let the line go
+/// to 84 % after the give-up, the card reached 6,987 MB of 7,050 (99 %), the
+/// DLSS upscaler was refused `out of VRAM (39)` seven times and the driver
+/// faulted. The upscaler needs the share frame generation no longer uses; the
+/// textures stay fewer, as the player asked (" j'ai vraiment besoin de la FG ").
 #[cfg(any(windows, test))]
 fn held_for_framegen(line: u64, budget: u64, times: u64) -> u64 {
     if times > 0 {
@@ -2134,7 +2133,7 @@ fn held_for_framegen(line: u64, budget: u64, times: u64) -> u64 {
     }
     #[cfg(windows)]
     if crate::streamline::framegen_given_up() {
-        return line.min(budget / 100 * 84);
+        return line.min(budget / 100 * 78);
     }
     line
 }
@@ -2624,6 +2623,36 @@ pub(crate) fn framegen_has_room() {
     FRAMEGEN_ROOM.store(false, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Since when frame generation has been asking the sweep to cut into the
+/// textures (0: it is not), in [`crate::host::now_ms`] milliseconds: the room
+/// rule ([`framegen_pressure`]) makes room for it this way rather than giving it
+/// up. The run of 2026-11-29 11:17 gave it up at a heist, and the player cannot
+/// play these scenes without it (12-15 fps rendered, 24-30 with it).
+static SQUEEZE_UNTIL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Frame generation has less than [`framegen_room_mb`] free for
+/// [`FRAMEGEN_OVER_MS`]: idle textures are let go down to
+/// [`FRAMEGEN_UNDER_PERCENT`] of the budget for two seconds, and frame
+/// generation is kept.
+#[cfg(windows)]
+fn squeeze_for_framegen(now_ms: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let until = now_ms + 2_000;
+    if SQUEEZE_UNTIL.swap(until, Relaxed) <= now_ms {
+        tracing::warn!(
+            under_percent = FRAMEGEN_UNDER_PERCENT,
+            "frame generation has no room: idle textures are let go until the card is under this much of its budget, and frame generation is kept rather than given up"
+        );
+    }
+}
+
+/// Whether [`squeeze_for_framegen`] asked the sweep for room less than two
+/// seconds ago.
+#[cfg(windows)]
+fn squeezed(now_ms: u64) -> bool {
+    SQUEEZE_UNTIL.load(std::sync::atomic::Ordering::Relaxed) > now_ms
+}
+
 /// The layer asked the driver for its own buffers (the upscaler's, not only
 /// frame generation's) and the driver refused them for want of room: the sweep
 /// lets idle textures go until the card is under [`FRAMEGEN_UNDER_PERCENT`],
@@ -2694,26 +2723,44 @@ fn framegen_room_mb() -> u64 {
 #[cfg(windows)]
 static FRAMEGEN_OVER_SINCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Whether frame generation should be given up: it is asked for (`times`), and
-/// the card has stayed over its budget by more than [`framegen_over_mb`], or
-/// with less than [`framegen_room_mb`] of free room, for [`FRAMEGEN_OVER_MS`]
-/// milliseconds.
+/// What the card's pressure asks of frame generation: nothing, room made in the
+/// textures ([`FramegenPressure::Room`], [`squeeze_for_framegen`]), or giving it
+/// up ([`FramegenPressure::Over`]).
 #[cfg(windows)]
-fn framegen_over_budget(budget: u64, used: u64, now_ms: u64, times: u64) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FramegenPressure {
+    None,
+    Room,
+    Over,
+}
+
+/// Whether frame generation is asked for (`times`) and the card has stayed over
+/// its budget by more than [`framegen_over_mb`] ([`FramegenPressure::Over`]) or
+/// with less than [`framegen_room_mb`] of free room ([`FramegenPressure::Room`])
+/// for [`FRAMEGEN_OVER_MS`] milliseconds.
+#[cfg(windows)]
+fn framegen_pressure(budget: u64, used: u64, now_ms: u64, times: u64) -> FramegenPressure {
     use std::sync::atomic::Ordering::Relaxed;
     let over = used > budget.saturating_add(framegen_over_mb() << 20);
     let room = framegen_room_mb() << 20;
     let low = room > 0 && budget.saturating_sub(used) < room;
     if times == 0 || !(over || low) {
         FRAMEGEN_OVER_SINCE.store(0, Relaxed);
-        return false;
+        return FramegenPressure::None;
     }
     let since = FRAMEGEN_OVER_SINCE.load(Relaxed);
     if since == 0 {
         FRAMEGEN_OVER_SINCE.store(now_ms.max(1), Relaxed);
-        return false;
+        return FramegenPressure::None;
     }
-    now_ms.saturating_sub(since) >= FRAMEGEN_OVER_MS
+    if now_ms.saturating_sub(since) < FRAMEGEN_OVER_MS {
+        return FramegenPressure::None;
+    }
+    if over {
+        FramegenPressure::Over
+    } else {
+        FramegenPressure::Room
+    }
 }
 
 /// What a [`slot_evict`] pass does, with the card's `used` bytes of
@@ -2800,8 +2847,10 @@ fn slot_evict(video: Option<[u64; 4]>, idle_ms: u64, frames: u64) {
     // back instead of the run ending with `0x8007000E` (2026-11-28 23:42:
     // 7,350 MB for 7,011; 2026-11-29 00:02: 7,892 for 6,874, then the run
     // stopped).
-    if framegen_over_budget(budget, used, now_ms, crate::streamline::frame_generation()) {
-        crate::streamline::give_up_for_room(used.saturating_sub(budget) >> 20);
+    match framegen_pressure(budget, used, now_ms, crate::streamline::frame_generation()) {
+        FramegenPressure::Over => crate::streamline::give_up_for_room(used.saturating_sub(budget) >> 20),
+        FramegenPressure::Room => squeeze_for_framegen(now_ms),
+        FramegenPressure::None => {}
     }
     let cutoff = {
         let mut ring = RING.lock().unwrap_or_else(|e| e.into_inner());
@@ -2820,7 +2869,7 @@ fn slot_evict(video: Option<[u64; 4]>, idle_ms: u64, frames: u64) {
     // until the card is under [`FRAMEGEN_UNDER_PERCENT`] of its budget, so that
     // the next asking fits. Textures the title draws again are made again from
     // its memory (`crate::descriptor::evict_slots`).
-    let (high, low, cap) = if FRAMEGEN_ROOM.load(Relaxed) {
+    let (high, low, cap) = if FRAMEGEN_ROOM.load(Relaxed) || squeezed(now_ms) {
         (100, FRAMEGEN_UNDER_PERCENT, cap.max(1024 << 20))
     } else {
         (high, low, cap)

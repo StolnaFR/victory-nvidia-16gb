@@ -498,6 +498,15 @@ d'upload) et le pilote a planté (`0xc0000005` à `nvwgf2umx+0x332113`). Le mote
 refus comme celui des tampons de la FG : il fait de la place dans les textures (jusqu'à 74 % du
 budget) et le DLSS réessaie à l'image suivante ; une upscaling réussie rend la place.
 
+**Mesuré le 2026-11-29 11:11-11:19** : la FG a été coupée à 11:17:49 en plein braquage (règle des
+448 Mo), puis la carte est montée à **6 987 Mo sur 7 050 (99 %)**, le DLSS a été refusé **7 fois**
+(`out of VRAM (39)`) et le pilote a planté malgré la nouvelle éviction, trop tardive. Deux
+changements : la FG **n'est plus abandonnée pour un simple manque de place** — le moteur lâche des
+textures inactives (jusqu'à 74 % du budget) et la garde, parce que sans elle le jeu n'est pas
+jouable ; et après un abandon, la ligne des textures reste à **78 %** au lieu de 84 %, pour laisser
+la place à l'upscaler. Les textures peuvent donc manquer plus souvent (le motif arc-en-ciel), mais la
+FG reste.
+
 Avec ce garde-fou, compte sur les **20 à 29 images de la prison** et **pas de plantage mémoire** ;
 dehors, la FG se coupera d'elle-même quand la carte sera pleine (jeu à 5-8 images de base, sans le
 2x) plutôt que de planter. Pour afficher 30 images avec la FG 2x il faut 15 images de base, donc
