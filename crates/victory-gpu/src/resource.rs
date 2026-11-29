@@ -2119,12 +2119,24 @@ pub(crate) fn room_line(budget: u64) -> u64 {
 /// The textures are fewer and streamed more, in exchange for frame generation
 /// actually running; [`FRAMEGEN_UNDER_PERCENT`] makes the sweep go lower still
 /// when the driver has refused once.
+///
+/// 84 once frame generation has been given up for want of room
+/// ([`crate::streamline::give_up_for_room`]): the run of 2026-11-29 10:27 kept
+/// the launcher's 94 % line after the give-up, the textures grew to 7,738-7,829
+/// MB against a 7,095 MB budget, and 18,804 upload buffers were refused
+/// (`E_OUTOFMEMORY`, "les ressources mémoire disponibles sont insuffisantes"):
+/// black and white frames, then the title ended. 84 % leaves about 700 MB that
+/// the upload buffers and the title's own allocations need.
 #[cfg(any(windows, test))]
 fn held_for_framegen(line: u64, budget: u64, times: u64) -> u64 {
-    match times {
-        0 => line,
-        _ => line.min(budget / 100 * 78),
+    if times > 0 {
+        return line.min(budget / 100 * 78);
     }
+    #[cfg(windows)]
+    if crate::streamline::framegen_given_up() {
+        return line.min(budget / 100 * 84);
+    }
+    line
 }
 
 /// The budget less what is left free for the host's own needs that are

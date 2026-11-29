@@ -479,6 +479,18 @@ Le moteur coupe la frame generation quand la carte garde **moins de 448 Mo libre
 avaient 152 et 265 Mo libres, sous les 192 Mo de l'ancien seuil qui n'a donc jamais pu se
 déclencher. En prison (~1 Go libre) la FG reste ; dehors elle s'arrête, et F1 la redemande.
 
+**Mesuré le 2026-11-29 10:27-10:34** (mode 3, prison puis braquage) : la FG a tenu la prison à
+11-15 fps de base (22-30 affichés, 30-40 par moments), puis le garde-fou l'a coupée à 10:32:10 en
+plein braquage — un à-coup de 3,2 s (p99) puis 2-10 fps sans FG. La carte a alors rempli ses textures
+jusqu'à **7 738-7 829 Mo sur 7 095** et **18 804 refus de tampon d'upload** (`E_OUTOFMEMORY`) : c'est
+ce qui donne les écrans noirs/blancs et l'image « différente » après le braquage. Aucune erreur de
+texture n'a été relevée, les copies sur la carte restant à 768 Mo.
+
+Quand la FG est abandonnée, la file de textures ne reprend donc plus ses 22 % d'un coup : elle est
+plafonnée à **84 %** du budget au lieu des 94 % du lanceur, ce qui laisse ~700 Mo aux tampons d'upload
+et aux cibles de rendu du titre. C'est ce plafond qui doit supprimer les écrans noirs/blancs. Pour
+retrouver la FG après le braquage, revenir dans une zone légère (prison, intérieur) et appuyer sur F1.
+
 Avec ce garde-fou, compte sur les **20 à 29 images de la prison** et **pas de plantage mémoire** ;
 dehors, la FG se coupera d'elle-même quand la carte sera pleine (jeu à 5-8 images de base, sans le
 2x) plutôt que de planter. Pour afficher 30 images avec la FG 2x il faut 15 images de base, donc

@@ -183,6 +183,12 @@ pub(crate) fn frame_generation() -> u64 {
 /// menu's choice ([`set_framegen`]) clears it.
 static FG_GIVEN_UP: AtomicBool = AtomicBool::new(false);
 
+/// Whether frame generation was given up for want of room: the texture queue's
+/// line keeps 16 % of the card back while it is (`crate::resource::room_line`).
+pub(crate) fn framegen_given_up() -> bool {
+    FG_GIVEN_UP.load(Relaxed)
+}
+
 /// Frame generation's buffers do not fit on the card with the textures: it is
 /// given up for the run rather than letting the card stay over its budget
 /// (which ends the run with `0x8007000E`). Its buffers go back to the textures
