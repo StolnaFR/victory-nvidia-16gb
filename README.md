@@ -549,6 +549,41 @@ generation, 94 % de textures) restent les plus rapides et les plus stables.
 **8 threads de traduction** au lieu de 6, 5 de fond, 3 de dépose, et 8 ms par frame pour les textures —
 le seul essai qui reste sur ce CPU, à mesurer dans le journal (`list calls translated … ms`).
 
+### 2026-11-29 11:58 — la FG qui n'affiche rien garde 1,5 Go, et la pilote faute
+
+Run de 11:52 à 11:59 en **960 × 540** (DLSS Performance, FG 2x). La correction de 11:32 a bien
+fonctionné : l'upscaler n'a été refusé que **6 fois**, puis DLSS a été abandonné à 11:58:48
+(`refused=6 over_mb=211`)… et le pilote a quand même fauté **17 secondes plus tard**, au même offset
+(`0xc0000005` à `nvwgf2umx+0x332113`). Le journal dit pourquoi :
+
+- la FG a été coupée à 11:58:42 par une allocation refusée (`0x8007000E`) — mais elle **gardait ses
+tampons** (`DLSSG_RETAIN_RESOURCES_WHEN_OFF`), 1,5 Go sur une carte déjà à **7 457 Mo pour 7 039** ;
+- coupée, elle a été **redemandée à chaque présent** : `97 × DLSS Frame Generation switched … code=39`
+en 20 secondes (l'état « accepté » était le seul retenu, donc la demande refusée était refaite à
+chaque image) ; le pilote a fauté 3 secondes après la dernière ;
+- et elle n'affichait **rien du tout** : `4` à `8` présents avec elle, **0 image générée**, sur chaque
+ligne pendant une minute (les frames font 155 à 390 ms, elle n'a pas le temps d'en insérer une).
+
+Trois corrections, toutes dans `streamline.rs` :
+
+1. **Une demande par changement** (`Calls::framegen_asked`) : ce qui a été demandé, accepté ou non,
+n'est plus redemandé tant que `on`/`times` ne change pas ; et rien n'est demandé pendant l'attente
+d'un nouvel essai. Après **5 refus** d'affilée, la FG est laissée telle quelle pour la partie — le
+pilote n'est plus interrogé. F1 la redemande.
+2. **Ses tampons sont rendus quand elle est coupée** : `DLSSG_RETAIN_RESOURCES_WHEN_OFF` n'est plus
+demandé, donc les 1,5 Go reviennent aux textures et à l'upscaler. C'est ce qui manquait à l'upscaler
+à 11:58.
+3. **Une FG qui n'affiche aucune image est abandonnée** : si trois lignes de suite (trois secondes)
+montrent des présents avec elle et **0 image générée**, elle abandonne sa part (`give_up_showing_nothing`),
+au lieu de garder 1,5 Go pour rien. F1 la redemande.
+
+Au total : plus de tempête d'appels au pilote, et la carte retrouve 1,5 Go là où les plantages
+arrivent. En revanche **la FG n'accélère rien dehors** : à 155-390 ms par frame elle affiche 0 image
+de plus (elle n'aide qu'en dessous de ~100-140 ms, c'est-à-dire en prison ou en intérieur). Dehors, le
+chemin vers 20-30 images n'est donc pas la FG mais le coût CPU de la couche, mesuré ce run à
+**88 à 148 ms de préparation par frame**, dont **42 à 110 ms de copies de tampons du titre
+(72 à 104 Mo par frame)** et 5 à 9 ms de textures, plus 12 à 19 ms de copy-back.
+
 ### 2026-11-29 11:32 — l'upscaler refusé 122 fois, puis le pilote faute
 
 Run de 11:24 à 11:32 en **1280 × 720 (DLSS Performance)** vers 1080p, frame generation 2x. La FG

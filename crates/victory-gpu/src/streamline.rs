@@ -183,6 +183,16 @@ pub(crate) fn frame_generation() -> u64 {
 /// menu's choice ([`set_framegen`]) clears it.
 static FG_GIVEN_UP: AtomicBool = AtomicBool::new(false);
 
+/// Refusals of frame generation's buffers in a row (`slDLSSGSetOptions` 39, out
+/// of VRAM), and how many of them end it for the run.
+static FG_REFUSALS: AtomicU64 = AtomicU64::new(0);
+const FG_REFUSALS_ENOUGH: u64 = 5;
+
+/// Frame-rate lines in a row (a second each) with frame generation on and not
+/// one frame shown by it ([`give_up_showing_nothing`]).
+static FG_NOTHING: AtomicU32 = AtomicU32::new(0);
+const FG_NOTHING_LINES: u32 = 3;
+
 /// Whether frame generation was given up for want of room: the texture queue's
 /// line keeps 16 % of the card back while it is (`crate::resource::room_line`).
 pub(crate) fn framegen_given_up() -> bool {
@@ -206,6 +216,25 @@ pub(crate) fn give_up_for_room(over_mb: u64) {
         tracing::warn!(
             over_mb,
             "frame generation is given up for the run: its buffers do not fit on the card with the textures, and a card over its budget is what ends a run (0x8007000E). The textures get its share back; F1 asks for it again"
+        );
+    }
+}
+
+/// Frame generation that showed not one frame for [`FG_NOTHING_LINES`] seconds: it is
+/// given up for the run like a refusal, so that its buffers go back to the
+/// textures and the upscaler.
+///
+/// On this fork's 8 GB card that is 1,5 GB held for nothing while the frames are
+/// long: the run of 2026-11-29 11:58 (960x540, 155 to 390 ms a frame) logged `4`
+/// to `8` presents with frame generation on and **0 frames shown by it** on every
+/// line for a minute, with the card 500 MB over its budget (7 457 MB of 7 039),
+/// 103 `out of VRAM (39)` and the driver fault. The buffers it held are what the
+/// upscaler then lacked.
+fn give_up_showing_nothing(on: u64) {
+    if !FG_GIVEN_UP.swap(true, Relaxed) {
+        tracing::warn!(
+            presents = on,
+            "DLSS Frame Generation: it showed no frame at all for {FG_NOTHING_LINES} seconds (the frames are too long for it, or the card has no room); it is given up for the run and its buffers go back to the textures and the upscaler. F1 asks for it again"
         );
     }
 }
@@ -358,6 +387,9 @@ struct Calls {
     /// the frame whose simulation began.
     framegen_on: bool,
     framegen_times: u32,
+    /// What was last asked of `slDLSSGSetOptions` (on, times), accepted or
+    /// not: the same is not asked again until it changes ([`FG_REFUSALS`]).
+    framegen_asked: Option<(bool, u32)>,
     simulating: Option<u32>,
 }
 
@@ -366,11 +398,32 @@ static CALLS: Mutex<Calls> = Mutex::new(Calls {
     last: None,
     framegen_on: false,
     framegen_times: 0,
+    framegen_asked: None,
     simulating: None,
 });
 
 fn calls() -> std::sync::MutexGuard<'static, Calls> {
     CALLS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether the present asks `slDLSSGSetOptions` now: what it wants is not what
+/// was last asked, accepted or not ([`Calls::framegen_asked`]).
+#[cfg(windows)]
+fn asked_again(asked: Option<(bool, u32)>, on: bool, times: u32) -> bool {
+    asked != Some((on, times))
+}
+
+/// [`FG_NOTHING`]'s count after a line with `on` presents and `shown` frames
+/// shown, and whether [`FG_NOTHING_LINES`] of them have passed: a line with
+/// frame generation on and not one frame shown counts, any other clears it.
+#[cfg(windows)]
+fn nothing_lines(was: u32, on: u64, shown: u64, running: bool) -> (u32, bool) {
+    if running && on >= 4 && shown == 0 {
+        let now = was.saturating_add(1);
+        (now, now >= FG_NOTHING_LINES)
+    } else {
+        (0, false)
+    }
 }
 
 // Counters since the last frame-rate line: upscalings done by DLSS, failed,
@@ -2033,9 +2086,16 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
     // second, more when the title is slower).
     static RETRY_AT: AtomicU32 = AtomicU32::new(0);
     let wanted = framegen_wanted();
-    let on = on && wanted != 0 && !FG_GIVEN_UP.load(Relaxed) && frame >= RETRY_AT.load(Relaxed);
+    let on = on && wanted != 0 && !FG_GIVEN_UP.load(Relaxed);
     let times = if on { wanted } else { 0 };
-    if on != calls.framegen_on || times != calls.framegen_times {
+    // Asked once per change of `on`/`times`, and not at all while the card is
+    // given its time. A refused ask used to be asked again at *every* present
+    // (the accepted state was the only one remembered): the run of 2026-11-29
+    // 11:58 logged 97 of `DLSS Frame Generation switched … code=39` in 20
+    // seconds, one per present, and the driver faulted (`0xc0000005` at
+    // `nvwgf2umx+0x332113`) 3 seconds after the last of them.
+    let waiting = frame < RETRY_AT.load(Relaxed);
+    if !waiting && asked_again(calls.framegen_asked, on, times) {
         let mut options = abi::DlssgOptions::new(if on { abi::DLSSG_ON } else { abi::DLSSG_OFF });
         // `VICTORY_FRAMEGEN_X=2..6`: frames shown for each one rendered (2 unless set), no more
         // than this card and driver generate (the state says how many: 5 on an RTX 50).
@@ -2055,7 +2115,11 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
         }
         options.num_frames_to_generate = generated;
         FG_TIMES.store(generated + 1, Relaxed);
-        options.flags = abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF;
+        // Asked off, its buffers go (`DLSSG_RETAIN_RESOURCES_WHEN_OFF` kept
+        // them: 1.5 GB of an 8 GB card, held while it showed not one frame —
+        // the run of 2026-11-29 11:58, where that is what the upscaler then
+        // lacked). Asked on, the flag says nothing.
+        options.flags = 0;
         options.num_back_buffers = 2;
         options.color_width = planes.size[0];
         options.color_height = planes.size[1];
@@ -2063,28 +2127,39 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
         // SAFETY: filled options for viewport 0, on the presenting thread.
         let code = unsafe { set_options(&viewport, &options) };
         tracing::info!(frame, on, times = generated + 1, code, result = abi::result_name(code), "DLSS Frame Generation switched");
+        // Whatever the answer, this is what was asked: asked again only when
+        // `on`/`times` change, or when a retry falls due (39).
+        calls.framegen_asked = Some((on, times));
         // 39, "warning: out of VRAM": the options are set all the same, with the card's memory
-        // past its budget. Taken as set: asked again at every present (1,828 times in one
-        // run, after the menu's 3X on a full 12 GB card) it showed no generated frame at all.
+        // past its budget.
         if code == 39 {
             // The driver says its buffers do not fit on the card
-            // (`0x8007000E`). Asked again at every present it changed nothing
-            // (1,828 of them in one run, no generated frame at all): room is
-            // made instead -- the sweep lets idle textures go until the card is
-            // under `FRAMEGEN_UNDER_PERCENT` of its budget -- and frame
-            // generation is asked again a few presents later
-            // (`crate::resource::framegen_ask_room`).
+            // (`0x8007000E`). Room is made instead -- the sweep lets idle
+            // textures go until the card is under `FRAMEGEN_UNDER_PERCENT` of
+            // its budget -- and frame generation is asked again a few presents
+            // later (`crate::resource::framegen_ask_room`). Refusals in a row
+            // end it for the run, rather than asking the driver what it has
+            // refused once too often.
             crate::resource::framegen_ask_room();
-            RETRY_AT.store(frame.wrapping_add(40), Relaxed);
-            tracing::warn!(
-                times = generated + 1,
-                "DLSS Frame Generation: no room for its buffers on the card as it is; idle textures are let go and it is asked again"
-            );
+            let refusals = FG_REFUSALS.fetch_add(1, Relaxed) + 1;
+            if refusals >= FG_REFUSALS_ENOUGH {
+                tracing::warn!(
+                    refusals,
+                    "DLSS Frame Generation: the card refused its buffers {refusals} times in a row; it is left as it is for this run and the driver is not asked again. F1 asks for it again"
+                );
+                FG_GIVEN_UP.store(true, Relaxed);
+            } else {
+                calls.framegen_asked = None;
+                RETRY_AT.store(frame.wrapping_add(40), Relaxed);
+                tracing::warn!(
+                    times = generated + 1,
+                    "DLSS Frame Generation: no room for its buffers on the card as it is; idle textures are let go and it is asked again"
+                );
+            }
         }
         if code == 0 {
+            FG_REFUSALS.store(0, Relaxed);
             crate::resource::framegen_has_room();
-        }
-        if code == 0 {
             calls.framegen_on = on;
             // What was asked (the driver may give fewer): not set again until that changes.
             calls.framegen_times = times;
@@ -2203,8 +2278,11 @@ pub(crate) fn framegen_kind() -> Option<&'static str> {
 /// Asks frame generation off (0) or for `times` frames shown for each one rendered (2..6;
 /// FSR 3 frame generation shows 2 for any of them), from the next present on.
 pub(crate) fn set_framegen(times: u32) {
-    // Asked again: a run that gave it up for want of room tries once more.
+    // Asked again: a run that gave it up for want of room (or for showing
+    // nothing) tries once more.
     FG_GIVEN_UP.store(false, Relaxed);
+    FG_REFUSALS.store(0, Relaxed);
+    FG_NOTHING.store(0, Relaxed);
     FG_WANTED.store(if times == 0 { 0 } else { times.clamp(2, 6) }, Relaxed);
     tracing::info!(times, kind = framegen_kind().unwrap_or("none"), "frame generation: asked from the settings menu");
 }
@@ -2548,6 +2626,13 @@ pub(crate) fn line(frames: f64) {
             FG_STATUS.load(Relaxed),
             if FG_READY.load(Relaxed) && SWAP_CHAIN_PROXIED.load(Relaxed) { "" } else { "; not running (see above)" }
         );
+        // Not one frame shown while it was on: its buffers are held for nothing
+        // ([`give_up_showing_nothing`]).
+        let (nothing, laps) = nothing_lines(FG_NOTHING.load(Relaxed), on, shown, frame_generation() > 0);
+        FG_NOTHING.store(nothing, Relaxed);
+        if laps {
+            give_up_showing_nothing(on);
+        }
         // Where the time of a frame goes in Streamline's calls.
         let t: Vec<u64> = TIMES.iter().map(|t| t.swap(0, Relaxed)).collect();
         if on + off > 0 {
@@ -2579,7 +2664,36 @@ pub(crate) fn line(frames: f64) {
 
 #[cfg(test)]
 mod failing_tests {
-    use super::{UpscalerRefusal, dlss_failing, refusal_step, upscaler_backoff_ms};
+    use super::{UpscalerRefusal, asked_again, dlss_failing, nothing_lines, refusal_step, upscaler_backoff_ms};
+
+    #[test]
+    fn frame_generation_is_asked_once_per_change_and_left_alone_while_it_waits() {
+        // 2026-11-29 11:58: a refused ask was asked again at every present, 97
+        // times in 20 seconds, and the driver faulted. The refused pair counts
+        // as asked (the retry is the present's own, after its wait).
+        assert!(asked_again(None, true, 2));
+        assert!(!asked_again(Some((true, 2)), true, 2));
+        assert!(asked_again(Some((true, 2)), false, 0));
+        assert!(asked_again(Some((false, 0)), true, 2));
+    }
+
+    #[test]
+    fn frame_generation_that_shows_nothing_is_given_up_after_three_lines() {
+        // The run of 2026-11-29 11:58: 4 to 8 presents with it on, 0 frames
+        // shown, for a minute, and 1.5 GB of the card held.
+        let mut count = 0;
+        let mut laps = false;
+        for _ in 0..3 {
+            (count, laps) = nothing_lines(count, 6, 0, true);
+        }
+        assert_eq!(count, 3);
+        assert!(laps);
+        // One line that showed a frame, or none of it running, clears it.
+        assert_eq!(nothing_lines(2, 6, 8, true), (0, false));
+        assert_eq!(nothing_lines(2, 6, 0, false), (0, false));
+        // Too few presents to tell (a line interrupted by a stall).
+        assert_eq!(nothing_lines(2, 2, 0, true), (0, false));
+    }
 
     #[test]
     fn a_card_without_room_for_the_upscaler_is_asked_less_and_less_then_not_at_all() {
