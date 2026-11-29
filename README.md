@@ -549,6 +549,35 @@ generation, 94 % de textures) restent les plus rapides et les plus stables.
 **8 threads de traduction** au lieu de 6, 5 de fond, 3 de dépose, et 8 ms par frame pour les textures —
 le seul essai qui reste sur ce CPU, à mesurer dans le journal (`list calls translated … ms`).
 
+### 2026-11-29 11:32 — l'upscaler refusé 122 fois, puis le pilote faute
+
+Run de 11:24 à 11:32 en **1280 × 720 (DLSS Performance)** vers 1080p, frame generation 2x. La FG
+n'a jamais été coupée (22 évictions d'urgence ont fait leur travail, aucune erreur de texture), mais à
+partir de 11:31:27 l'upscaler a été refusé **122 fois** en 38 s (`slEvaluateFeature: warning: out of
+VRAM (39)`) avec la carte à **7 033 à 7 077 Mo sur un budget de 7 039** et **423 à 736 Mo libres…
+à l'intérieur des blocs de textures** : des trous que le pilote ne peut pas donner aux tampons de
+NGX. À 11:32:08 le pilote a fauté (`0xc0000005` à `nvwgf2umx+0x332113`, `nvwgf2umx` →
+`D3D12Core` → `victory.exe`).
+
+La correction du 10:59 (faire de la place dans les textures et réessayer) n'était donc pas suffisante :
+redemander au pilote ce qu'il vient de refuser ne libère rien, et c'est la répétition qui termine la
+partie. Le moteur ne redemande plus à chaque image, il **escalade** (`streamline::upscaler_refused`) :
+
+- 1er refus : éviction des textures inactives (jusqu'à 74 % du budget), puis **400 ms** sans
+  redemander ; 800 ms après le deuxième, 1 500 ms ensuite. L'image garde ce qu'elle avait, comme
+  pendant le refus, et la FG reçoit toujours les entrées de la frame ;
+- 2e refus : la FG **rend sa part de la carte** (`give_up_for_room`) — c'est elle qui manque à
+  l'upscaler, et sans upscaling frais elle ne montre que des images périmées ;
+- 6e refus : **DLSS est abandonné pour la partie** (l'upscaler du jeu reprend, plus aucun appel au
+  pilote), avec une erreur au journal qui dit quoi changer : `F1 > SERIES S PICTURE > 960X540`, ou
+  `VICTORY_TEXTURE_ROOM_PERCENT` plus bas.
+
+Au plus six appels au pilote au lieu de 122, et un message clair au lieu d'un `0xc0000005`. Une
+upscaling réussie remet le compteur à zéro (`DLSS: the card has room for the upscaler's buffers
+again`). À 720p avec la FG, les trois consommateurs (tampons DLSS, 1,5 Go de FG, 1,6 Go de cibles de
+rendu) ne tiennent pas dans 8 Go : **540 (960 × 540, DLSS Performance)** reste le seul réglage où
+DLSS, FG et textures tiennent ensemble.
+
 ### 2026-11-29 00:30 — le levier CPU mesuré passe en défaut
 
 `VICTORY_LATE_WAIT=3` (les écritures des vols faites en bas de pipe) n'est plus l'option `fast` mais le

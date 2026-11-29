@@ -421,6 +421,129 @@ fn ngx_evaluate_failed(text: &str) {
         FG_WANTED.store(0, Relaxed);
     }
 }
+/// The upscaler's refusals for want of room on the card (`out of VRAM`, 39) in
+/// a row, and the earliest moment it may be asked again
+/// ([`crate::host::coarse_ms`]): [`upscaler_refused`] says what a refusal asks
+/// of the run, and what asking again costs.
+static UPSCALER_REFUSED: AtomicU64 = AtomicU64::new(0);
+static UPSCALER_NEXT_ASK: AtomicU64 = AtomicU64::new(0);
+
+/// Refusals in a row from which the upscaler is not asked again until the
+/// sweep has had its time: 400 ms, then 800, then 1,500.
+const UPSCALER_BACKOFF_MS: [u64; 3] = [400, 800, 1_500];
+
+/// Refusals in a row from which frame generation is given up
+/// ([`UpscalerRefusal::Framegen`]).
+const FRAMEGEN_GIVEN_UP_AT: u64 = 2;
+
+/// Refusals in a row from which DLSS is given up for the run
+/// ([`UpscalerRefusal::Dlss`]).
+const UPSCALER_GIVEN_UP_AT: u64 = 6;
+
+/// What the `refused`-th refusal of the upscaler's buffers in a row asks of the
+/// run.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum UpscalerRefusal {
+    /// Idle textures are let go
+    /// ([`crate::resource::ask_room_for_buffers`]) and the upscaler is asked
+    /// again a moment later.
+    Room,
+    /// Frame generation is given up too: the upscaler's buffers are what the
+    /// card lacks, and nothing frame generation shows without a fresh
+    /// upscaling is worth its share of the card.
+    Framegen,
+    /// DLSS is given up for the run: the title's own FidelityFX upscales
+    /// again and the driver is not asked again for what it cannot give.
+    Dlss,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn refusal_step(refused: u64) -> UpscalerRefusal {
+    if refused >= UPSCALER_GIVEN_UP_AT {
+        UpscalerRefusal::Dlss
+    } else if refused >= FRAMEGEN_GIVEN_UP_AT {
+        UpscalerRefusal::Framegen
+    } else {
+        UpscalerRefusal::Room
+    }
+}
+
+/// How long the upscaler waits after its `refused`-th refusal in a row: the
+/// sweep lets idle textures go in the meantime, and the driver is not asked
+/// again for what it has just refused.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn upscaler_backoff_ms(refused: u64) -> u64 {
+    let at = usize::try_from(refused.saturating_sub(1)).unwrap_or(usize::MAX).min(UPSCALER_BACKOFF_MS.len() - 1);
+    UPSCALER_BACKOFF_MS[at]
+}
+
+/// Whether the upscaler may be asked now: the card has had the time its last
+/// refusal gave it ([`upscaler_refused`]).
+#[cfg(windows)]
+fn upscaler_asking() -> bool {
+    crate::host::coarse_ms() >= UPSCALER_NEXT_ASK.load(Relaxed)
+}
+
+/// The driver had no room for the upscaler's own buffers: the sweep lets idle
+/// textures go, the driver is not asked again for a moment, then frame
+/// generation gives up its share of the card, then DLSS gives up the run.
+///
+/// Asking again is not what makes room on a full card, and the run of
+/// 2026-11-29 11:24-11:32 (Series S, 1280x720 DLSS performance to 1080p, frame
+/// generation 2x) is what it costs: from 11:31:27 the card stood at 7,033 to
+/// 7,077 MB of a budget of 7,039 with 423 to 736 MB free *inside* the texture
+/// blocks, which the driver cannot hand to NGX's own buffers, and
+/// `slEvaluateFeature` answered `warning: out of VRAM (39)` 122 times in 38
+/// seconds (the sweep let go of what it could between them, 22 times), then
+/// the driver faulted: `0xc0000005` at `nvwgf2umx+0x332113`, `nvwgf2umx` ->
+/// `D3D12Core` -> `victory.exe`. The picture had not been upscaled for those
+/// 38 seconds either: every refusal leaves the output as it was.
+#[cfg(windows)]
+fn upscaler_refused() {
+    let now = crate::host::coarse_ms();
+    let refused = UPSCALER_REFUSED.fetch_add(1, Relaxed) + 1;
+    UPSCALER_NEXT_ASK.store(now.saturating_add(upscaler_backoff_ms(refused)), Relaxed);
+    let over_mb = crate::host::host()
+        .and_then(|h| h.video_memory())
+        .map_or(0, |[budget, used, ..]| used.saturating_sub(budget) >> 20);
+    match refusal_step(refused) {
+        UpscalerRefusal::Room => crate::resource::ask_room_for_buffers("DLSS upscaling"),
+        UpscalerRefusal::Framegen => {
+            crate::resource::ask_room_for_buffers("DLSS upscaling");
+            if !crate::streamline::framegen_given_up() {
+                tracing::warn!(
+                    refused,
+                    over_mb,
+                    "DLSS: the card refused the upscaler's buffers {refused} times in a row; frame generation gives up its share of the card, which is what the upscaler lacks, and the upscaler is asked again"
+                );
+                crate::streamline::give_up_for_room(over_mb);
+            }
+        }
+        UpscalerRefusal::Dlss => {
+            // Nothing asks for room any more: the sweep goes back to its own lines.
+            crate::resource::framegen_has_room();
+            if !DLSS_GIVEN_UP.swap(true, Relaxed) {
+                tracing::error!(
+                    refused,
+                    over_mb,
+                    "DLSS: the card refused the upscaler's buffers {refused} times in a row, and the driver faults when it is asked again (0xc0000005 at nvwgf2umx+0x332113); DLSS and frame generation are off for this run and the game's own FSR upscales. Give the title room: F1 > SERIES S PICTURE > 960X540 (DLSS performance), or smaller textures (VICTORY_TEXTURE_ROOM_PERCENT)"
+                );
+                FG_WANTED.store(0, Relaxed);
+            }
+        }
+    }
+}
+
+/// The upscaler's buffers were recorded: the card has room for them again.
+#[cfg(windows)]
+fn upscaler_recorded() {
+    if UPSCALER_REFUSED.swap(0, Relaxed) > 0 {
+        tracing::info!("DLSS: the card has room for the upscaler's buffers again");
+    }
+    UPSCALER_NEXT_ASK.store(0, Relaxed);
+}
+
 static FG_STATUS: AtomicU32 = AtomicU32::new(0);
 /// Presents with frame generation on, and frames it showed, in all.
 static FG_ON_ALL: AtomicU64 = AtomicU64::new(0);
@@ -1188,6 +1311,13 @@ pub fn upscale(up: &Upscale) -> Taken {
         return Taken::No(why);
     }
     let id = NEXT_ID.fetch_add(1, Relaxed) + 1;
+    // Not asked again right after the card refused its buffers
+    // ([`upscaler_refused`]): the output keeps what it had, exactly as it did
+    // for the refusal, and frame generation is still given the frame's inputs.
+    #[cfg(windows)]
+    let ask = dlss && upscaler_asking();
+    #[cfg(not(windows))]
+    let ask = dlss;
     let up = *up;
     let asked = crate::list::external(
         up.list,
@@ -1195,7 +1325,7 @@ pub fn upscale(up: &Upscale) -> Taken {
             if framegen {
                 note(host, &up, id);
             }
-            dlss && evaluate(host, &up, id)
+            ask && evaluate(host, &up, id)
         }),
     );
     if !asked {
@@ -1341,11 +1471,12 @@ fn evaluate(host: &crate::host::HostList, up: &Upscale, id: u64) -> bool {
         FAILED.fetch_add(1, Relaxed);
         // The driver had no room for the upscaler's own buffers (2026-11-29
         // 10:59: `out of VRAM (39)` three times, then the driver faulted with
-        // the card over its budget): let idle textures go, as for frame
-        // generation's buffers, and try again next frame.
+        // the card over its budget; 11:31: 122 times, then the same): let idle
+        // textures go, stop asking for a moment, then give up what cannot fit
+        // rather than ask again ([`upscaler_refused`]).
         #[cfg(windows)]
         if why.contains("out of VRAM") {
-            crate::resource::ask_room_for_buffers("DLSS upscaling");
+            upscaler_refused();
         }
         tracing::warn!(id, "DLSS: the upscaling was not recorded: {why} (the output keeps what it had)");
         false
@@ -1380,6 +1511,9 @@ fn evaluate(host: &crate::host::HostList, up: &Upscale, id: u64) -> bool {
         Err(why) => return fail(&why),
     };
     crate::external::output_written(up.resources[OUTPUT].0);
+    // The card has room for the upscaler's buffers again.
+    #[cfg(windows)]
+    upscaler_recorded();
     EVALUATED.fetch_add(1, Relaxed);
     let all = EVALUATED_ALL.fetch_add(1, Relaxed) + 1;
     if all == 1 || recorded.changed {
@@ -2445,7 +2579,33 @@ pub(crate) fn line(frames: f64) {
 
 #[cfg(test)]
 mod failing_tests {
-    use super::dlss_failing;
+    use super::{UpscalerRefusal, dlss_failing, refusal_step, upscaler_backoff_ms};
+
+    #[test]
+    fn a_card_without_room_for_the_upscaler_is_asked_less_and_less_then_not_at_all() {
+        // 2026-11-29 11:31: the card refused 122 times in 38 s and the driver
+        // faulted. Each refusal now waits, then gives up frame generation's
+        // share, then gives up DLSS for the run: six askings at most.
+        let steps: Vec<UpscalerRefusal> = (1..=8).map(refusal_step).collect();
+        assert_eq!(
+            steps,
+            vec![
+                UpscalerRefusal::Room,
+                UpscalerRefusal::Framegen,
+                UpscalerRefusal::Framegen,
+                UpscalerRefusal::Framegen,
+                UpscalerRefusal::Framegen,
+                UpscalerRefusal::Dlss,
+                UpscalerRefusal::Dlss,
+                UpscalerRefusal::Dlss,
+            ]
+        );
+        // 400 ms, then 800, then 1,500 for every one after: the sweep has its time.
+        assert_eq!(
+            (1..=5).map(upscaler_backoff_ms).collect::<Vec<_>>(),
+            vec![400, 800, 1_500, 1_500, 1_500]
+        );
+    }
 
     #[test]
     fn dlss_is_given_up_only_when_nearly_every_upscaling_fails() {
